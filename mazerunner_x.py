@@ -1,42 +1,61 @@
 import pygame
 import heapq
 import random
+import time
+import math
 from collections import deque
 from enum import Enum
+from typing import List, Tuple, Set, Optional, Dict
 
 # Initialize Pygame
 pygame.init()
 
-# Constants
+# ============================================================================
+# CONSTANTS & CONFIGURATION
+# ============================================================================
+
 WINDOW_WIDTH = 1200
 WINDOW_HEIGHT = 800
 GRID_SIZE = 20
 CELL_SIZE = 35
 INFO_PANEL_WIDTH = 380
 
-# Modern Color Palette
-DARK_BG = (18, 18, 29)
-LIGHT_BG = (30, 33, 48)
-CARD_BG = (44, 47, 68)
-ACCENT = (86, 98, 246)
-ACCENT_LIGHT = (118, 128, 255)
-SUCCESS = (76, 209, 155)
-WARNING = (255, 159, 67)
-DANGER = (255, 107, 129)
-TEXT_WHITE = (237, 237, 245)
-TEXT_GRAY = (158, 161, 184)
+# Enhanced Color Palette
+DARK_BG = (15, 15, 25)
+LIGHT_BG = (28, 30, 45)
+CARD_BG = (40, 43, 62)
+ACCENT = (99, 102, 241)
+ACCENT_LIGHT = (129, 140, 248)
+ACCENT_DARK = (67, 56, 202)
+SUCCESS = (34, 197, 94)
+WARNING = (251, 191, 36)
+DANGER = (239, 68, 68)
+INFO = (59, 130, 246)
+TEXT_WHITE = (241, 245, 249)
+TEXT_GRAY = (148, 163, 184)
+TEXT_DARK = (100, 116, 139)
 
-# Modern terrain colors with gradients
+# Terrain colors with better contrast
 TERRAIN_COLORS = {
-    "GRASS": [(56, 173, 89), (46, 194, 126), (39, 174, 96)],
-    "WATER": [(41, 128, 185), (52, 152, 219), (72, 172, 239)],
-    "MUD": [(141, 94, 60), (160, 116, 78), (179, 138, 96)],
-    "LAVA": [(214, 69, 65), (229, 83, 79), (242, 121, 107)],
-    "START": [(253, 203, 110), (255, 220, 150), (255, 235, 180)],
-    "GOAL": [(255, 138, 101), (255, 158, 121), (255, 178, 141)],
-    "CHECKPOINT": [(155, 89, 182), (175, 109, 202), (195, 129, 222)],
-    "PATH": [(86, 98, 246), (118, 128, 255), (150, 158, 255)]
+    "GRASS": (34, 197, 94),
+    "GRASS_DARK": (22, 163, 74),
+    "WATER": (59, 130, 246),
+    "WATER_DARK": (37, 99, 235),
+    "MUD": (180, 83, 9),
+    "MUD_DARK": (154, 52, 18),
+    "LAVA": (239, 68, 68),
+    "LAVA_DARK": (220, 38, 38),
+    "START": (251, 191, 36),
+    "GOAL": (236, 72, 153),
+    "CHECKPOINT": (168, 85, 247),
+    "PATH": (99, 102, 241),
+    "EXPLORED": (59, 130, 246),
+    "FRONTIER": (139, 92, 246),
 }
+
+# ============================================================================
+# ENUMS & DATA STRUCTURES
+# ============================================================================
 
 class TerrainType(Enum):
     GRASS = 1
@@ -47,24 +66,61 @@ class TerrainType(Enum):
     GOAL = 0
     CHECKPOINT = 0
 
+class GameMode(Enum):
+    EXPLORE = "explore"
+    DYNAMIC = "dynamic"
+    MULTI_GOAL = "multi_goal"
+    AI_DUEL = "ai_duel"
+
+class Algorithm(Enum):
+    DIJKSTRA = "dijkstra"
+    ASTAR_MANHATTAN = "astar_manhattan"
+    ASTAR_EUCLIDEAN = "astar_euclidean"
+    BIDIRECTIONAL = "bidirectional"
+    MULTI_GOAL = "multi_goal"
+
+# ============================================================================
+# UTILITY CLASSES
+# ============================================================================
+
+class PathfindingResult:
+    """Container for pathfinding algorithm results"""
+    def __init__(self, path: List[Tuple[int, int]], cost: float, nodes_explored: int, 
+                 computation_time: float, heuristic_values: Optional[Dict] = None):
+        self.path = path
+        self.cost = cost
+        self.nodes_explored = nodes_explored
+        self.computation_time = computation_time
+        self.heuristic_values = heuristic_values or {}
+
+class AnimationManager:
+    """Manages smooth animations and transitions"""
+    def __init__(self):
+        self.time = 0
+        self.pulse_phase = 0
+        
+    def update(self, dt: float):
+        self.time += dt
+        self.pulse_phase = (math.sin(self.time * 2) + 1) / 2
+        
+    def pulse(self, min_val: float = 0.8, max_val: float = 1.0) -> float:
+        return min_val + (max_val - min_val) * self.pulse_phase
+        
+    def wave(self, frequency: float = 1.0) -> float:
+        return (math.sin(self.time * frequency) + 1) / 2
+
+# ============================================================================
+# MAIN GAME CLASS
+# ============================================================================
+
 class MazeRunner:
     def __init__(self):
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         pygame.display.set_caption("MazeRunner X - Intelligent Pathfinding")
         self.clock = pygame.time.Clock()
         
-        # Load modern fonts
-        try:
-            self.title_font = pygame.font.Font("assets/fonts/arial.ttf", 32)
-            self.heading_font = pygame.font.Font("assets/fonts/arial.ttf", 24)
-            self.body_font = pygame.font.Font("assets/fonts/arial.ttf", 18)
-            self.small_font = pygame.font.Font("assets/fonts/arial.ttf", 14)
-        except:
-            # Fallback to default fonts
-            self.title_font = pygame.font.Font(None, 32)
-            self.heading_font = pygame.font.Font(None, 24)
-            self.body_font = pygame.font.Font(None, 18)
-            self.small_font = pygame.font.Font(None, 14)
+        # Initialize fonts
+        self._init_fonts()
         
         # Game state
         self.grid = [[TerrainType.GRASS for _ in range(GRID_SIZE)] for _ in range(GRID_SIZE)]
@@ -78,6 +134,7 @@ class MazeRunner:
         # Path tracking
         self.player_path = [tuple(self.player_pos)]
         self.player_cost = 0
+        self.player_direction = (0, 1)  # Track player direction for Pacman facing (dx, dy)
         self.ai_path = []
         self.ai_cost = 0
         
@@ -85,53 +142,102 @@ class MazeRunner:
         self.explored_nodes = set()
         self.frontier_nodes = set()
         self.current_ai_path = []
+        self.heuristic_values = {}  # Store heuristic values for visualization
+        self.cost_so_far = {}  # Store g-values for visualization
         
         # Algorithm selection
-        self.algorithm = "astar_manhattan"  # dijkstra, astar_manhattan, astar_euclidean, bidirectional, multi_goal
-        self.nodes_explored = 0
-        self.algorithm_time = 0
+        self.algorithm = Algorithm.ASTAR_MANHATTAN
+        self.pathfinding_result = None
         
         # Game mode
-        self.mode = "explore"  # explore, dynamic, ai_duel
+        self.mode = GameMode.EXPLORE
         self.ai_computing = False
         self.show_ai_path = False
+        self.show_debug_view = False  # Toggle for AI visualization details
         self.game_over = False
         self.winner = None
+        self.game_over_reason = None
         
-        # Animation state
-        self.animation_progress = 0
-        self.animation_direction = 1
+        # Animation
+        self.anim_manager = AnimationManager()
         
         # Dynamic obstacles
         self.obstacle_timer = 0
-        self.obstacle_interval = 180  # frames
+        self.obstacle_interval = 60  # frames - very frequent obstacles for extreme difficulty (1 second at 60fps)
+        self.obstacle_history = []  # Track obstacle positions for intelligent placement
         
+        # Optional Features (Extensions)
+        self.fog_of_war = False
+        self.energy_system = False
+        self.player_energy = 100.0
+        self.max_energy = 100.0
+        self.energy_drain_rate = 0.1
+        self.rewards_active = False
+        self.active_rewards = {}  # pos -> (time_remaining, cost_reduction)
+        self.multi_agent_mode = False
+        self.ai_agents = []  # Multiple AI agents for comparison
+        self.algorithm_comparison = False
+        self.comparison_results = {}  # algorithm -> PathfindingResult
+        
+        # Player stuck detection
+        self.stuck_check_timer = 0
+        self.last_player_positions = deque(maxlen=10)
+        
+        # Initialize maze
         self.init_maze()
         
+        # Compute initial AI path if needed
+        if self.mode == GameMode.AI_DUEL:
+            self.compute_ai_path()
+    
+    def _init_fonts(self):
+        """Initialize font system with fallbacks"""
+        try:
+            self.title_font = pygame.font.Font(None, 36)
+            self.heading_font = pygame.font.Font(None, 24)
+            self.body_font = pygame.font.Font(None, 18)
+            self.small_font = pygame.font.Font(None, 14)
+            self.tiny_font = pygame.font.Font(None, 12)
+        except:
+            self.title_font = pygame.font.Font(None, 36)
+            self.heading_font = pygame.font.Font(None, 24)
+            self.body_font = pygame.font.Font(None, 18)
+            self.small_font = pygame.font.Font(None, 14)
+            self.tiny_font = pygame.font.Font(None, 12)
+    
     def init_maze(self):
-        """Initialize maze with random terrain"""
+        """Initialize maze with intelligent terrain distribution"""
         for i in range(GRID_SIZE):
             for j in range(GRID_SIZE):
                 if (i, j) == self.start or (i, j) == self.goal:
                     continue
                     
                 rand = random.random()
-                if rand < 0.6:
+                if rand < 0.55:
                     self.grid[i][j] = TerrainType.GRASS
                 elif rand < 0.75:
                     self.grid[i][j] = TerrainType.WATER
-                elif rand < 0.85:
+                elif rand < 0.88:
                     self.grid[i][j] = TerrainType.MUD
-                elif rand < 0.90:
+                elif rand < 0.93:
                     self.grid[i][j] = TerrainType.LAVA
-                    
-        # Add some checkpoints
-        for _ in range(3):
-            x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
-            if self.grid[x][y] != TerrainType.LAVA:
-                self.checkpoints.append((x, y))
-                
-    def get_neighbors(self, pos):
+                else:
+                    self.grid[i][j] = TerrainType.GRASS
+        
+        # Add checkpoints in strategic locations
+        self.checkpoints = []
+        num_checkpoints = 3 if self.mode == GameMode.MULTI_GOAL else 2
+        for _ in range(num_checkpoints):
+            attempts = 0
+            while attempts < 50:
+                x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
+                if (x, y) != self.start and (x, y) != self.goal:
+                    if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
+                        self.checkpoints.append((x, y))
+                        break
+                attempts += 1
+    
+    def get_neighbors(self, pos: Tuple[int, int]) -> List[Tuple[int, int]]:
         """Get valid neighbors for a position"""
         x, y = pos
         neighbors = []
@@ -142,174 +248,207 @@ class MazeRunner:
                     neighbors.append((nx, ny))
         return neighbors
     
-    def heuristic_manhattan(self, pos, goal):
-        """Manhattan distance heuristic (for grid-based movement)"""
+    def get_terrain_cost(self, pos: Tuple[int, int]) -> float:
+        """Get terrain cost at position, accounting for rewards"""
+        base_cost = self.grid[pos[0]][pos[1]].value
+        if pos in self.active_rewards:
+            reduction = self.active_rewards[pos][1]
+            return max(1, base_cost - reduction)
+        return base_cost
+    
+    def heuristic_manhattan(self, pos: Tuple[int, int], goal: Tuple[int, int]) -> float:
+        """Manhattan distance heuristic"""
         return abs(pos[0] - goal[0]) + abs(pos[1] - goal[1])
     
-    def heuristic_euclidean(self, pos, goal):
-        """Euclidean distance heuristic (straight-line distance)"""
-        return ((pos[0] - goal[0])**2 + (pos[1] - goal[1])**2)**0.5
+    def heuristic_euclidean(self, pos: Tuple[int, int], goal: Tuple[int, int]) -> float:
+        """Euclidean distance heuristic"""
+        return math.sqrt((pos[0] - goal[0])**2 + (pos[1] - goal[1])**2)
     
-    def dijkstra(self, start, goal):
-        """Dijkstra's Algorithm - Guaranteed optimal path (no heuristic)"""
+    def dijkstra(self, start: Tuple[int, int], goal: Tuple[int, int]) -> PathfindingResult:
+        """Dijkstra's Algorithm - Optimal path without heuristic"""
+        start_time = time.time()
         frontier = [(0, start)]
         came_from = {start: None}
         cost_so_far = {start: 0}
+        explored = set()
+        frontier_set = {start}
+        heuristic_vals = {}
         
-        self.explored_nodes.clear()
-        self.frontier_nodes.clear()
         nodes_explored = 0
         
         while frontier:
             current_cost, current = heapq.heappop(frontier)
+            frontier_set.discard(current)
             
             if current == goal:
-                # Reconstruct path
                 path = []
-                total_cost = cost_so_far[current]
                 while current is not None:
                     path.append(current)
                     current = came_from[current]
-                return path[::-1], total_cost, nodes_explored
+                path.reverse()
+                # Store frontier and explored for visualization
+                self.explored_nodes.update(explored)
+                self.frontier_nodes.update(frontier_set)
+                return PathfindingResult(
+                    path, cost_so_far[goal], nodes_explored,
+                    (time.time() - start_time) * 1000,
+                    heuristic_vals
+                )
             
-            self.explored_nodes.add(current)
+            explored.add(current)
             nodes_explored += 1
             
             for next_pos in self.get_neighbors(current):
-                terrain_cost = self.grid[next_pos[0]][next_pos[1]].value
+                terrain_cost = self.get_terrain_cost(next_pos)
                 new_cost = cost_so_far[current] + terrain_cost
                 
                 if next_pos not in cost_so_far or new_cost < cost_so_far[next_pos]:
                     cost_so_far[next_pos] = new_cost
                     heapq.heappush(frontier, (new_cost, next_pos))
+                    frontier_set.add(next_pos)
                     came_from[next_pos] = current
-                    self.frontier_nodes.add(next_pos)
+                    heuristic_vals[next_pos] = 0  # No heuristic for Dijkstra
         
-        return [], 0, nodes_explored
+        # Store frontier and explored even if no path found
+        self.explored_nodes.update(explored)
+        self.frontier_nodes.update(frontier_set)
+        return PathfindingResult([], 0, nodes_explored, (time.time() - start_time) * 1000, heuristic_vals)
     
-    def a_star(self, start, goal, heuristic_type="manhattan"):
-        """A* pathfinding algorithm with selectable heuristic"""
+    def a_star(self, start: Tuple[int, int], goal: Tuple[int, int], 
+               heuristic_type: str = "manhattan") -> PathfindingResult:
+        """A* pathfinding with selectable heuristic"""
+        start_time = time.time()
         heuristic = self.heuristic_manhattan if heuristic_type == "manhattan" else self.heuristic_euclidean
         
         frontier = [(0, start)]
         came_from = {start: None}
         cost_so_far = {start: 0}
+        explored = set()
+        frontier_set = {start}
+        heuristic_vals = {}
         
-        self.explored_nodes.clear()
-        self.frontier_nodes.clear()
         nodes_explored = 0
         
         while frontier:
-            current_cost, current = heapq.heappop(frontier)
+            _, current = heapq.heappop(frontier)
+            frontier_set.discard(current)
             
             if current == goal:
-                # Reconstruct path
                 path = []
-                total_cost = cost_so_far[current]
                 while current is not None:
                     path.append(current)
                     current = came_from[current]
-                return path[::-1], total_cost, nodes_explored
+                path.reverse()
+                # Store frontier and explored for visualization
+                self.explored_nodes.update(explored)
+                self.frontier_nodes.update(frontier_set)
+                return PathfindingResult(
+                    path, cost_so_far[goal], nodes_explored,
+                    (time.time() - start_time) * 1000,
+                    heuristic_vals
+                )
             
-            self.explored_nodes.add(current)
+            explored.add(current)
             nodes_explored += 1
             
             for next_pos in self.get_neighbors(current):
-                terrain_cost = self.grid[next_pos[0]][next_pos[1]].value
+                terrain_cost = self.get_terrain_cost(next_pos)
                 new_cost = cost_so_far[current] + terrain_cost
                 
                 if next_pos not in cost_so_far or new_cost < cost_so_far[next_pos]:
                     cost_so_far[next_pos] = new_cost
-                    priority = new_cost + heuristic(next_pos, goal)
+                    h_val = heuristic(next_pos, goal)
+                    priority = new_cost + h_val
                     heapq.heappush(frontier, (priority, next_pos))
+                    frontier_set.add(next_pos)
                     came_from[next_pos] = current
-                    self.frontier_nodes.add(next_pos)
+                    heuristic_vals[next_pos] = h_val
         
-        return [], 0, nodes_explored
+        # Store frontier and explored even if no path found
+        self.explored_nodes.update(explored)
+        self.frontier_nodes.update(frontier_set)
+        return PathfindingResult([], 0, nodes_explored, (time.time() - start_time) * 1000, heuristic_vals)
     
-    def bidirectional_a_star(self, start, goal):
-        """Bidirectional A* - Search from both start and goal simultaneously"""
-        # Forward search (start -> goal)
+    def bidirectional_a_star(self, start: Tuple[int, int], goal: Tuple[int, int]) -> PathfindingResult:
+        """Bidirectional A* - Search from both directions"""
+        start_time = time.time()
+        
+        # Forward search
         frontier_fwd = [(0, start)]
         came_from_fwd = {start: None}
         cost_so_far_fwd = {start: 0}
+        explored_fwd = set()
+        frontier_set_fwd = {start}
         
-        # Backward search (goal -> start)
+        # Backward search
         frontier_bwd = [(0, goal)]
         came_from_bwd = {goal: None}
         cost_so_far_bwd = {goal: 0}
-        
-        self.explored_nodes.clear()
-        self.frontier_nodes.clear()
-        explored_fwd = set()
         explored_bwd = set()
-        nodes_explored = 0
+        frontier_set_bwd = {goal}
         
-        best_path_cost = float('inf')
+        nodes_explored = 0
+        best_cost = float('inf')
         meeting_point = None
         
         while frontier_fwd and frontier_bwd:
             # Forward step
             if frontier_fwd:
                 _, current_fwd = heapq.heappop(frontier_fwd)
+                frontier_set_fwd.discard(current_fwd)
                 explored_fwd.add(current_fwd)
-                self.explored_nodes.add(current_fwd)
                 nodes_explored += 1
                 
-                # Check if paths meet
                 if current_fwd in explored_bwd:
                     total_cost = cost_so_far_fwd[current_fwd] + cost_so_far_bwd[current_fwd]
-                    if total_cost < best_path_cost:
-                        best_path_cost = total_cost
+                    if total_cost < best_cost:
+                        best_cost = total_cost
                         meeting_point = current_fwd
                 
                 for next_pos in self.get_neighbors(current_fwd):
-                    terrain_cost = self.grid[next_pos[0]][next_pos[1]].value
+                    terrain_cost = self.get_terrain_cost(next_pos)
                     new_cost = cost_so_far_fwd[current_fwd] + terrain_cost
                     
                     if next_pos not in cost_so_far_fwd or new_cost < cost_so_far_fwd[next_pos]:
                         cost_so_far_fwd[next_pos] = new_cost
                         priority = new_cost + self.heuristic_manhattan(next_pos, goal)
                         heapq.heappush(frontier_fwd, (priority, next_pos))
+                        frontier_set_fwd.add(next_pos)
                         came_from_fwd[next_pos] = current_fwd
-                        self.frontier_nodes.add(next_pos)
             
             # Backward step
             if frontier_bwd:
                 _, current_bwd = heapq.heappop(frontier_bwd)
+                frontier_set_bwd.discard(current_bwd)
                 explored_bwd.add(current_bwd)
-                self.explored_nodes.add(current_bwd)
                 nodes_explored += 1
                 
-                # Check if paths meet
                 if current_bwd in explored_fwd:
                     total_cost = cost_so_far_fwd[current_bwd] + cost_so_far_bwd[current_bwd]
-                    if total_cost < best_path_cost:
-                        best_path_cost = total_cost
+                    if total_cost < best_cost:
+                        best_cost = total_cost
                         meeting_point = current_bwd
                 
                 for next_pos in self.get_neighbors(current_bwd):
-                    terrain_cost = self.grid[next_pos[0]][next_pos[1]].value
+                    terrain_cost = self.get_terrain_cost(next_pos)
                     new_cost = cost_so_far_bwd[current_bwd] + terrain_cost
                     
                     if next_pos not in cost_so_far_bwd or new_cost < cost_so_far_bwd[next_pos]:
                         cost_so_far_bwd[next_pos] = new_cost
                         priority = new_cost + self.heuristic_manhattan(next_pos, start)
                         heapq.heappush(frontier_bwd, (priority, next_pos))
+                        frontier_set_bwd.add(next_pos)
                         came_from_bwd[next_pos] = current_bwd
-                        self.frontier_nodes.add(next_pos)
             
-            # If we found a meeting point, reconstruct path
             if meeting_point:
-                # Build forward path
+                # Reconstruct path
                 path_fwd = []
                 current = meeting_point
                 while current is not None:
                     path_fwd.append(current)
                     current = came_from_fwd.get(current)
-                path_fwd = path_fwd[::-1]
+                path_fwd.reverse()
                 
-                # Build backward path
                 path_bwd = []
                 current = came_from_bwd.get(meeting_point)
                 while current is not None:
@@ -317,107 +456,197 @@ class MazeRunner:
                     current = came_from_bwd.get(current)
                 
                 full_path = path_fwd + path_bwd
-                return full_path, best_path_cost, nodes_explored
+                # Store frontier and explored for visualization
+                self.explored_nodes.update(explored_fwd)
+                self.explored_nodes.update(explored_bwd)
+                self.frontier_nodes.update(frontier_set_fwd)
+                self.frontier_nodes.update(frontier_set_bwd)
+                return PathfindingResult(
+                    full_path, best_cost, nodes_explored,
+                    (time.time() - start_time) * 1000,
+                    {}
+                )
         
-        return [], 0, nodes_explored
+        # Store frontier and explored even if no path found
+        self.explored_nodes.update(explored_fwd)
+        self.explored_nodes.update(explored_bwd)
+        self.frontier_nodes.update(frontier_set_fwd)
+        self.frontier_nodes.update(frontier_set_bwd)
+        return PathfindingResult([], 0, nodes_explored, (time.time() - start_time) * 1000, {})
     
-    def multi_goal_search(self, start, goals):
-        """Multi-Objective Search - Find optimal path visiting multiple goals"""
+    def multi_goal_search(self, start: Tuple[int, int], goals: List[Tuple[int, int]]) -> PathfindingResult:
+        """Multi-objective search - Visit all checkpoints then goal"""
         if not goals:
-            return [], 0, 0
+            return PathfindingResult([], 0, 0, 0, {})
         
-        # Use dynamic programming approach - visit goals in optimal order
-        # For simplicity, we'll use nearest neighbor heuristic
+        start_time = time.time()
         current = start
         total_path = [current]
         total_cost = 0
         total_nodes = 0
-        remaining_goals = set(goals)
-        
-        self.explored_nodes.clear()
+        remaining_goals = list(goals)
         
         while remaining_goals:
-            # Find nearest unvisited goal
+            # Find nearest unvisited goal using A*
             best_goal = None
-            best_dist = float('inf')
+            best_path = None
+            best_cost = float('inf')
             
             for goal in remaining_goals:
-                dist = self.heuristic_manhattan(current, goal)
-                if dist < best_dist:
-                    best_dist = dist
+                result = self.a_star(current, goal, "manhattan")
+                if result.path and result.cost < best_cost:
+                    best_cost = result.cost
                     best_goal = goal
+                    best_path = result.path
+                    total_nodes += result.nodes_explored
             
-            # Path to this goal
-            path, cost, nodes = self.a_star(current, best_goal)
+            if not best_path:
+                return PathfindingResult([], 0, total_nodes, (time.time() - start_time) * 1000, {})
             
-            if not path:
-                return [], 0, total_nodes  # No path to goal
-            
-            # Add to total (skip first element to avoid duplicates)
-            total_path.extend(path[1:])
-            total_cost += cost
-            total_nodes += nodes
-            
+            # Add path (skip first to avoid duplicate)
+            total_path.extend(best_path[1:])
+            total_cost += best_cost
             current = best_goal
             remaining_goals.remove(best_goal)
         
-        return total_path, total_cost, total_nodes
+        return PathfindingResult(
+            total_path, total_cost, total_nodes,
+            (time.time() - start_time) * 1000,
+            {}
+        )
     
     def compute_ai_path(self):
         """Compute AI path using selected algorithm"""
-        import time
-        start_time = time.time()
+        self.ai_computing = True
         
-        if self.algorithm == "dijkstra":
-            self.ai_path, self.ai_cost, self.nodes_explored = self.dijkstra(tuple(self.ai_pos), self.goal)
-        elif self.algorithm == "astar_manhattan":
-            self.ai_path, self.ai_cost, self.nodes_explored = self.a_star(tuple(self.ai_pos), self.goal, "manhattan")
-        elif self.algorithm == "astar_euclidean":
-            self.ai_path, self.ai_cost, self.nodes_explored = self.a_star(tuple(self.ai_pos), self.goal, "euclidean")
-        elif self.algorithm == "bidirectional":
-            self.ai_path, self.ai_cost, self.nodes_explored = self.bidirectional_a_star(tuple(self.ai_pos), self.goal)
-        elif self.algorithm == "multi_goal":
-            # Visit all checkpoints then goal
+        # Clear previous visualization data
+        self.explored_nodes = set()
+        self.frontier_nodes = set()
+        
+        if self.algorithm == Algorithm.DIJKSTRA:
+            result = self.dijkstra(tuple(self.ai_pos), self.goal)
+        elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+            result = self.a_star(tuple(self.ai_pos), self.goal, "manhattan")
+        elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+            result = self.a_star(tuple(self.ai_pos), self.goal, "euclidean")
+        elif self.algorithm == Algorithm.BIDIRECTIONAL:
+            result = self.bidirectional_a_star(tuple(self.ai_pos), self.goal)
+        elif self.algorithm == Algorithm.MULTI_GOAL:
             goals_list = list(self.checkpoints) + [self.goal]
-            self.ai_path, self.ai_cost, self.nodes_explored = self.multi_goal_search(tuple(self.ai_pos), goals_list)
+            result = self.multi_goal_search(tuple(self.ai_pos), goals_list)
+        else:
+            result = self.a_star(tuple(self.ai_pos), self.goal, "manhattan")
         
-        self.algorithm_time = (time.time() - start_time) * 1000  # Convert to milliseconds
-        self.current_ai_path = self.ai_path.copy()
+        self.pathfinding_result = result
+        self.ai_path = result.path
+        self.ai_cost = 0  # Reset, will accumulate during movement
+        self.current_ai_path = result.path.copy() if result.path else []
+        self.heuristic_values = result.heuristic_values
         
-    def move_player(self, dx, dy):
+        # Frontier and explored nodes are now set by the pathfinding algorithms
+        
+        self.ai_computing = False
+    
+    def compute_all_algorithms_comparison(self):
+        """Run all algorithms and compare results (for extension feature)"""
+        self.comparison_results = {}
+        algorithms_to_test = [
+            Algorithm.DIJKSTRA,
+            Algorithm.ASTAR_MANHATTAN,
+            Algorithm.ASTAR_EUCLIDEAN,
+            Algorithm.BIDIRECTIONAL
+        ]
+        
+        for algo in algorithms_to_test:
+            old_algo = self.algorithm
+            self.algorithm = algo
+            self.compute_ai_path()
+            self.comparison_results[algo] = self.pathfinding_result
+            self.algorithm = old_algo
+        
+        # Restore original algorithm
+        self.compute_ai_path()
+    
+    def check_player_stuck(self) -> bool:
+        """Check if player is stuck (can't reach goal)"""
+        if len(self.last_player_positions) < 5:
+            return False
+        
+        # Check if player has been in same area
+        recent_positions = list(self.last_player_positions)
+        if len(set(recent_positions)) <= 2:
+            # Check if path to goal exists
+            result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+            return len(result.path) == 0
+        
+        return False
+    
+    def check_player_blocked(self) -> bool:
+        """Check if player is completely blocked from reaching goal (no path exists)"""
+        if self.game_over:
+            return False
+        
+        # Check if path to goal exists
+        result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+        return len(result.path) == 0
+    
+    def move_player(self, dx: int, dy: int):
         """Move player if valid"""
         if self.game_over:
             return
-            
+        
         new_x = self.player_pos[0] + dx
         new_y = self.player_pos[1] + dy
         
         if 0 <= new_x < GRID_SIZE and 0 <= new_y < GRID_SIZE:
             if self.grid[new_x][new_y] != TerrainType.LAVA:
                 # Calculate movement cost
-                terrain_cost = self.grid[new_x][new_y].value
+                terrain_cost = self.get_terrain_cost((new_x, new_y))
                 self.player_cost += terrain_cost
+                
+                # Energy system
+                if self.energy_system:
+                    energy_cost = terrain_cost * 0.5
+                    if self.player_energy < energy_cost:
+                        return  # Can't move without energy
+                    self.player_energy -= energy_cost
                 
                 self.player_pos = [new_x, new_y]
                 self.player_path.append(tuple(self.player_pos))
+                self.last_player_positions.append(tuple(self.player_pos))
+                # Update player direction for Pacman facing
+                self.player_direction = (dx, dy)
                 
                 # Check for checkpoint
                 if tuple(self.player_pos) in self.checkpoints:
-                    self.visited_checkpoints.add(tuple(self.player_pos))
+                    if tuple(self.player_pos) not in self.visited_checkpoints:
+                        self.visited_checkpoints.add(tuple(self.player_pos))
+                        # Reward for checkpoint
+                        if self.rewards_active:
+                            self.active_rewards[tuple(self.player_pos)] = (300, 2)  # 5 seconds, -2 cost
                 
                 # Check for goal
                 if tuple(self.player_pos) == self.goal:
+                    # In multi-goal mode, check if all checkpoints visited
+                    if self.mode == GameMode.MULTI_GOAL:
+                        if len(self.visited_checkpoints) < len(self.checkpoints):
+                            return  # Must visit all checkpoints first
+                    
                     self.game_over = True
                     self.winner = "Player"
-                    
+                    self.game_over_reason = "Reached goal"
+                
+                # Recompute AI path in dynamic mode if environment changed
+                if self.mode == GameMode.DYNAMIC and self.show_ai_path:
+                    self.compute_ai_path()
+    
     def move_ai(self):
         """Move AI one step along computed path"""
         if self.game_over or not self.current_ai_path or len(self.current_ai_path) <= 1:
             return
-            
-        # Move to next position in path
+        
         next_pos = self.current_ai_path[1]
-        terrain_cost = self.grid[next_pos[0]][next_pos[1]].value
+        terrain_cost = self.get_terrain_cost(next_pos)
         self.ai_cost += terrain_cost
         
         self.ai_pos = list(next_pos)
@@ -427,40 +656,279 @@ class MazeRunner:
         if tuple(self.ai_pos) == self.goal:
             self.game_over = True
             self.winner = "AI"
+            self.game_over_reason = "AI reached goal"
+        
+        # Recompute path if in dynamic mode and path becomes invalid
+        if self.mode == GameMode.DYNAMIC:
+            # Check if current path is still valid (next position is not blocked)
+            if len(self.current_ai_path) > 1:
+                next_pos = self.current_ai_path[1]
+                if self.grid[next_pos[0]][next_pos[1]] == TerrainType.LAVA:
+                    # Path blocked, recalculate
+                    self.compute_ai_path()
+            elif len(self.current_ai_path) <= 1:
+                # No valid path, recalculate
+                self.compute_ai_path()
     
     def add_dynamic_obstacle(self):
-        """Add random obstacle (dynamic mode)"""
-        for _ in range(2):
-            x, y = random.randint(2, GRID_SIZE-3), random.randint(2, GRID_SIZE-3)
-            if (x, y) != self.start and (x, y) != self.goal and (x, y) not in self.checkpoints:
-                if self.grid[x][y] == TerrainType.GRASS:
+        """Add obstacles strategically along player's path to make it extremely difficult"""
+        # Calculate player's current optimal path to goal
+        player_path_result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+        
+        if not player_path_result.path or len(player_path_result.path) <= 2:
+            # Player is at goal or very close, or no path exists
+            return
+        
+        player_path = player_path_result.path
+        obstacles_added = 0
+        max_obstacles = 5  # Place more obstacles per cycle for extreme difficulty
+        
+        # Strategy: Block key positions along the player's path - more aggressive
+        # Focus on positions that are 0-6 steps ahead of the player (closer = more dangerous)
+        path_start_idx = max(0, min(1, len(player_path) - 1))  # Start blocking immediately (0-1 steps ahead)
+        path_end_idx = min(len(player_path) - 1, path_start_idx + 7)  # Block up to 7 steps ahead
+        
+        # Get candidate positions from the player's path
+        candidate_positions = []
+        for idx in range(path_start_idx, path_end_idx):
+            if idx < len(player_path):
+                pos = player_path[idx]
+                # Only consider positions that aren't already obstacles
+                if (self.grid[pos[0]][pos[1]] != TerrainType.LAVA and 
+                    pos != self.start and pos != self.goal and 
+                    pos not in self.checkpoints and
+                    pos not in self.obstacle_history[-3:]):
+                    candidate_positions.append((idx, pos))
+        
+        # Sort by distance from player (closer = more disruptive)
+        candidate_positions.sort(key=lambda x: x[0])
+        
+        # Place obstacles on the most critical path positions
+        for idx, pos in candidate_positions[:max_obstacles]:
+            x, y = pos[0], pos[1]
+            
+            # Verify this won't completely block all paths (leave some hope)
+            # Temporarily place obstacle to test
+            original_terrain = self.grid[x][y]
+            self.grid[x][y] = TerrainType.LAVA
+            
+            # Check if alternative path still exists
+            can_reach = False
+            try:
+                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                if result.path and len(result.path) > 0:
+                    # Allow if alternative path exists (even if longer)
+                    # Make it extremely difficult by allowing up to 3x longer path (stricter)
+                    if len(result.path) <= len(player_path) * 3:
+                        can_reach = True
+            except:
+                pass
+            
+            # Restore original terrain if we're not placing obstacle
+            if not can_reach and obstacles_added == 0:
+                # Always place at least one obstacle even if it makes path harder
+                can_reach = True
+            elif not can_reach:
+                # Restore if we already placed obstacles and this would block completely
+                self.grid[x][y] = original_terrain
+                continue
+            
+            # Obstacle is already placed from the test above, just record it
+            if can_reach:
+                self.obstacle_history.append(pos)
+                obstacles_added += 1
+                
+                # Recompute AI path immediately when obstacle appears
+                if self.mode == GameMode.DYNAMIC or self.mode == GameMode.AI_DUEL:
+                    self.compute_ai_path()
+                
+                    if obstacles_added >= max_obstacles:
+                        break
+        
+        # After placing obstacles, check if player is now completely blocked
+        if self.mode == GameMode.DYNAMIC and obstacles_added > 0:
+            if self.check_player_blocked():
+                self.game_over = True
+                self.winner = "AI"
+                self.game_over_reason = "Blocked by obstacles - No path to goal"
+                return  # Stop placing more obstacles
+        
+        # If we couldn't block the path directly, place obstacles near the path
+        if obstacles_added < max_obstacles:
+            # Find positions adjacent to the player's path - check more steps ahead
+            adjacent_positions = set()
+            for idx in range(0, min(len(player_path), 9)):  # Check first 8 steps of path (more aggressive)
+                pos = player_path[idx]
+                for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+                    nx, ny = pos[0] + dx, pos[1] + dy
+                    if (0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE and
+                        (nx, ny) not in player_path and
+                        self.grid[nx][ny] != TerrainType.LAVA and
+                        (nx, ny) != self.start and (nx, ny) != self.goal and
+                        (nx, ny) not in self.checkpoints):
+                        adjacent_positions.add((nx, ny))
+            
+            # Place obstacles near the path to force detours - can place on mud too for more difficulty
+            for pos in list(adjacent_positions)[:max_obstacles - obstacles_added]:
+                x, y = pos[0], pos[1]
+                # Can place on grass, water, or mud (more aggressive)
+                if (self.grid[x][y] == TerrainType.GRASS or 
+                    self.grid[x][y] == TerrainType.WATER or 
+                    self.grid[x][y] == TerrainType.MUD):
                     self.grid[x][y] = TerrainType.LAVA
-                    # Recompute AI path if in AI duel mode
-                    if self.mode == "ai_duel":
+                    self.obstacle_history.append(pos)
+                    obstacles_added += 1
+                    
+                    if self.mode == GameMode.DYNAMIC or self.mode == GameMode.AI_DUEL:
                         self.compute_ai_path()
+                    
+                    if obstacles_added >= max_obstacles:
+                        break
     
-    def draw_rounded_rect(self, surface, rect, color, corner_radius):
-        """Draw a rounded rectangle"""
-        if corner_radius < 0:
-            raise ValueError(f"Corner radius {corner_radius} must be >= 0")
-
-        # Need to use rect
+    def update_rewards(self):
+        """Update temporary rewards system"""
+        if not self.rewards_active:
+            return
+        
+        expired = []
+        for pos, (time_remaining, _) in self.active_rewards.items():
+            new_time = time_remaining - 1
+            if new_time <= 0:
+                expired.append(pos)
+            else:
+                self.active_rewards[pos] = (new_time, self.active_rewards[pos][1])
+        
+        for pos in expired:
+            del self.active_rewards[pos]
+    
+    def draw_terrain_texture(self, surface, x, y, terrain_type, base_color, dark_color, cell_pos):
+        """Draw texture pattern for different terrain types (deterministic based on cell position)"""
+        texture_surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+        cell_i, cell_j = cell_pos
+        
+        # Use cell position as seed for deterministic randomness
+        seed = hash((cell_i, cell_j)) % 10000
+        
+        if terrain_type == TerrainType.GRASS:
+            # Grass texture: small vertical lines and dots
+            for i in range(3):
+                for j in range(3):
+                    # Deterministic offset based on cell position
+                    offset_seed = (seed + i * 10 + j) % 100
+                    offset_x = j * (CELL_SIZE // 3) + 3 + (offset_seed % 3)
+                    offset_y = i * (CELL_SIZE // 3) + 3 + ((offset_seed // 10) % 3)
+                    # Draw small grass blades (deterministic)
+                    if (offset_seed % 10) > 3:
+                        blade_length = 3 + (offset_seed % 4)
+                        pygame.draw.line(texture_surf, dark_color,
+                                       (offset_x, offset_y),
+                                       (offset_x, offset_y + blade_length), 1)
+                    # Add small dots for texture
+                    if (offset_seed % 10) > 7:
+                        pygame.draw.circle(texture_surf, dark_color,
+                                         (offset_x, offset_y), 1)
+        
+        elif terrain_type == TerrainType.WATER:
+            # Water texture: animated wavy horizontal lines
+            wave_offset = int(self.anim_manager.time * 30) % (CELL_SIZE * 2)
+            for i in range(2, CELL_SIZE - 2, 4):
+                wave_phase = (i + wave_offset + cell_i * 3 + cell_j * 5) % (CELL_SIZE * 2)
+                wave_amplitude = 1.5 * math.sin(wave_phase * math.pi / (CELL_SIZE // 2))
+                start_x = 2
+                end_x = CELL_SIZE - 2
+                start_y = i + int(wave_amplitude)
+                end_y = i + int(wave_amplitude)
+                pygame.draw.line(texture_surf, dark_color,
+                               (start_x, start_y), (end_x, end_y), 1)
+            # Add small highlights for water shine (deterministic positions)
+            highlight_seed = seed
+            for idx in range(2):
+                highlight_offset = (highlight_seed + idx * 17) % 100
+                highlight_x = 3 + (highlight_offset % (CELL_SIZE - 6))
+                highlight_y = 3 + ((highlight_offset // 10) % (CELL_SIZE - 6))
+                # Animate highlight position slightly
+                highlight_anim = int(self.anim_manager.time * 20) % 4
+                highlight_x = (highlight_x + highlight_anim) % (CELL_SIZE - 3)
+                highlight_y = (highlight_y + highlight_anim) % (CELL_SIZE - 3)
+                pygame.draw.circle(texture_surf, (255, 255, 255, 80),
+                                 (highlight_x, highlight_y), 2)
+        
+        elif terrain_type == TerrainType.MUD:
+            # Mud texture: irregular dark spots and rough pattern (deterministic)
+            for idx in range(4):
+                spot_seed = (seed + idx * 23) % 10000
+                spot_x = 2 + (spot_seed % (CELL_SIZE - 4))
+                spot_y = 2 + ((spot_seed // 50) % (CELL_SIZE - 4))
+                spot_size = 2 + (spot_seed % 3)
+                pygame.draw.circle(texture_surf, dark_color,
+                                 (spot_x, spot_y), spot_size)
+            # Add rough lines (deterministic)
+            for idx in range(3):
+                line_seed = (seed + idx * 37) % 10000
+                start_x = 2 + (line_seed % (CELL_SIZE - 4))
+                start_y = 2 + ((line_seed // 50) % (CELL_SIZE - 4))
+                end_x = start_x + ((line_seed // 100) % 7) - 3
+                end_y = start_y + ((line_seed // 200) % 7) - 3
+                # Clamp to cell bounds
+                end_x = max(2, min(CELL_SIZE - 2, end_x))
+                end_y = max(2, min(CELL_SIZE - 2, end_y))
+                pygame.draw.line(texture_surf, dark_color,
+                               (start_x, start_y), (end_x, end_y), 1)
+        
+        elif terrain_type == TerrainType.LAVA:
+            # Lava texture: glowing bubbles and cracks (deterministic positions, animated effects)
+            for idx in range(3):
+                bubble_seed = (seed + idx * 41) % 10000
+                bubble_x = 4 + (bubble_seed % (CELL_SIZE - 8))
+                bubble_y = 4 + ((bubble_seed // 50) % (CELL_SIZE - 8))
+                bubble_size = 2 + (bubble_seed % 3)
+                # Animate bubble size slightly
+                bubble_pulse = int(self.anim_manager.time * 15 + idx * 5) % 3
+                bubble_size = max(2, min(4, bubble_size + bubble_pulse - 1))
+                # Outer glow
+                pygame.draw.circle(texture_surf, (255, 200, 100, 100),
+                                 (bubble_x, bubble_y), bubble_size + 2)
+                # Inner bubble
+                pygame.draw.circle(texture_surf, (255, 255, 200, 150),
+                                 (bubble_x, bubble_y), bubble_size)
+            # Cracks (deterministic)
+            for idx in range(2):
+                crack_seed = (seed + idx * 53) % 10000
+                crack_start_x = 2 + (crack_seed % (CELL_SIZE - 4))
+                crack_start_y = 2 + ((crack_seed // 50) % (CELL_SIZE - 4))
+                crack_end_x = crack_start_x + ((crack_seed // 100) % 11) - 5
+                crack_end_y = crack_start_y + ((crack_seed // 200) % 11) - 5
+                crack_end_x = max(2, min(CELL_SIZE - 2, crack_end_x))
+                crack_end_y = max(2, min(CELL_SIZE - 2, crack_end_y))
+                pygame.draw.line(texture_surf, (255, 100, 50, 180),
+                               (crack_start_x, crack_start_y), (crack_end_x, crack_end_y), 2)
+            # Pulsing glow effect (animated)
+            glow_alpha = int(50 + 30 * self.anim_manager.pulse())
+            glow_overlay = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+            glow_overlay.fill((255, 150, 50, glow_alpha))
+            texture_surf.blit(glow_overlay, (0, 0), special_flags=pygame.BLEND_ADD)
+        
+        surface.blit(texture_surf, (x, y))
+    
+    def draw_rounded_rect(self, surface, rect, color, corner_radius, border_width=0, border_color=None):
+        """Draw a rounded rectangle with optional border"""
         rect = pygame.Rect(rect)
         
-        # Special case: radius is 0, draw normal rectangle
         if corner_radius == 0:
             pygame.draw.rect(surface, color, rect)
+            if border_width > 0 and border_color:
+                pygame.draw.rect(surface, border_color, rect, border_width)
             return
-
-        # Need to draw separate circles and rectangles
+        
+        # Draw main rectangle
         pygame.draw.rect(surface, color, 
                         (rect.x+corner_radius, rect.y, 
                          rect.width-2*corner_radius, rect.height))
         pygame.draw.rect(surface, color, 
                         (rect.x, rect.y+corner_radius, 
                          rect.width, rect.height-2*corner_radius))
-
-        # Draw circles at corners
+        
+        # Draw corner circles
         pygame.draw.circle(surface, color, 
                           (rect.x+corner_radius, rect.y+corner_radius), 
                           corner_radius)
@@ -473,317 +941,646 @@ class MazeRunner:
         pygame.draw.circle(surface, color, 
                           (rect.x+rect.width-corner_radius, rect.y+rect.height-corner_radius), 
                           corner_radius)
+        
+        # Draw border if specified
+        if border_width > 0 and border_color:
+            # Simplified border drawing
+            pygame.draw.rect(surface, border_color, rect, border_width)
     
     def draw_grid(self):
-        """Draw the maze grid with modern styling"""
+        """Draw the maze grid with enhanced visuals"""
         grid_width = GRID_SIZE * CELL_SIZE
         grid_height = GRID_SIZE * CELL_SIZE
         
-        # Draw grid background with rounded corners
-        self.draw_rounded_rect(self.screen, (10, 10, grid_width, grid_height), CARD_BG, 12)
+        # Grid background
+        self.draw_rounded_rect(self.screen, (10, 10, grid_width, grid_height), 
+                              CARD_BG, 12, 2, LIGHT_BG)
         
         for i in range(GRID_SIZE):
             for j in range(GRID_SIZE):
                 x = j * CELL_SIZE + 10
                 y = i * CELL_SIZE + 10
+                pos = (i, j)
                 
-                # Get terrain type and corresponding color gradient
+                # Get terrain color
                 terrain = self.grid[i][j]
                 if terrain == TerrainType.GRASS:
-                    colors = TERRAIN_COLORS["GRASS"]
+                    base_color = TERRAIN_COLORS["GRASS"]
+                    dark_color = TERRAIN_COLORS["GRASS_DARK"]
                 elif terrain == TerrainType.WATER:
-                    colors = TERRAIN_COLORS["WATER"]
+                    base_color = TERRAIN_COLORS["WATER"]
+                    dark_color = TERRAIN_COLORS["WATER_DARK"]
                 elif terrain == TerrainType.MUD:
-                    colors = TERRAIN_COLORS["MUD"]
+                    base_color = TERRAIN_COLORS["MUD"]
+                    dark_color = TERRAIN_COLORS["MUD_DARK"]
                 elif terrain == TerrainType.LAVA:
-                    colors = TERRAIN_COLORS["LAVA"]
+                    base_color = TERRAIN_COLORS["LAVA"]
+                    dark_color = TERRAIN_COLORS["LAVA_DARK"]
                 else:
-                    colors = TERRAIN_COLORS["GRASS"]
+                    base_color = TERRAIN_COLORS["GRASS"]
+                    dark_color = TERRAIN_COLORS["GRASS_DARK"]
                 
-                # Use middle color for base
-                base_color = colors[1]
-                
-                # Draw cell with subtle gradient effect
+                # Draw cell base
                 pygame.draw.rect(self.screen, base_color, (x, y, CELL_SIZE, CELL_SIZE))
                 
-                # Add subtle inner highlight for 3D effect
+                # Draw terrain texture (pass cell position for deterministic patterns)
+                self.draw_terrain_texture(self.screen, x, y, terrain, base_color, dark_color, (i, j))
+                
+                # Add subtle highlight overlay
                 highlight = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-                highlight.fill((255, 255, 255, 30))
+                highlight.fill((255, 255, 255, 20))
                 self.screen.blit(highlight, (x, y))
                 
-                # Draw explored nodes (AI visualization)
-                if (i, j) in self.explored_nodes:
+                # Draw reward indicator
+                if pos in self.active_rewards:
+                    reward_surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+                    pulse = self.anim_manager.pulse(150, 255)
+                    reward_surf.fill((*WARNING, int(pulse)))
+                    self.screen.blit(reward_surf, (x, y))
+                
+                # AI Visualization (explored nodes) - always show when AI path is visible
+                if (self.show_ai_path or self.mode == GameMode.AI_DUEL) and pos in self.explored_nodes:
                     overlay = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-                    overlay.fill((255, 255, 255, 80))
+                    alpha = 80 if self.show_debug_view else 50  # More visible in debug view
+                    overlay.fill((*TERRAIN_COLORS["EXPLORED"], alpha))
                     self.screen.blit(overlay, (x, y))
                 
-                # Draw frontier nodes
-                if (i, j) in self.frontier_nodes:
+                # AI Visualization (frontier nodes) - always show when AI path is visible
+                if (self.show_ai_path or self.mode == GameMode.AI_DUEL) and pos in self.frontier_nodes:
                     overlay = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-                    overlay.fill((200, 200, 255, 120))
+                    alpha = 120 if self.show_debug_view else 70  # More visible in debug view
+                    overlay.fill((*TERRAIN_COLORS["FRONTIER"], alpha))
                     self.screen.blit(overlay, (x, y))
                 
-                # Draw AI path with animated effect
-                if self.show_ai_path and (i, j) in self.ai_path:
-                    idx = self.ai_path.index((i, j))
-                    alpha = 150 + int(105 * (1 + pygame.math.Vector2(pygame.math.Vector2(pygame.time.get_ticks() / 500 + idx * 0.2)).length() % 1))
-                    
-                    path_circle = pygame.Surface((CELL_SIZE-10, CELL_SIZE-10), pygame.SRCALPHA)
-                    pygame.draw.circle(path_circle, (*ACCENT, alpha), 
+                # Draw heuristic values (debug view)
+                if self.show_debug_view and pos in self.heuristic_values:
+                    h_val = self.heuristic_values[pos]
+                    text = self.tiny_font.render(f"{h_val:.0f}", True, TEXT_WHITE)
+                    self.screen.blit(text, (x + 2, y + 2))
+                
+                # Draw AI path with animation
+                if self.show_ai_path and pos in self.ai_path:
+                    idx = self.ai_path.index(pos)
+                    alpha = 150 + int(105 * self.anim_manager.pulse())
+                    path_circle = pygame.Surface((CELL_SIZE-8, CELL_SIZE-8), pygame.SRCALPHA)
+                    pygame.draw.circle(path_circle, (*TERRAIN_COLORS["PATH"], alpha), 
                                      (path_circle.get_width()//2, path_circle.get_height()//2), 
                                      path_circle.get_width()//2)
-                    self.screen.blit(path_circle, (x+5, y+5))
+                    self.screen.blit(path_circle, (x+4, y+4))
                 
-                # Draw cell border
+                # Cell border
                 pygame.draw.rect(self.screen, LIGHT_BG, (x, y, CELL_SIZE, CELL_SIZE), 1)
         
-        # Draw checkpoints with pulsing animation
+        # Draw checkpoints with enhanced animation
         for cp in self.checkpoints:
             x, y = cp[1] * CELL_SIZE + 10, cp[0] * CELL_SIZE + 10
-            pulse = 0.8 + 0.2 * (1 + pygame.math.Vector2(pygame.math.Vector2(pygame.time.get_ticks() / 500)).length() % 1)
-            size = int(CELL_SIZE * 0.6 * pulse)
+            pulse = self.anim_manager.pulse(0.7, 1.0)
+            size = int(CELL_SIZE * 0.65 * pulse)
+            offset = (CELL_SIZE - size) // 2
             
             checkpoint_surf = pygame.Surface((size, size), pygame.SRCALPHA)
-            pygame.draw.circle(checkpoint_surf, TERRAIN_COLORS["CHECKPOINT"][1], 
+            pygame.draw.circle(checkpoint_surf, TERRAIN_COLORS["CHECKPOINT"], 
                              (size//2, size//2), size//2)
+            pygame.draw.circle(checkpoint_surf, (255, 255, 255, 150), 
+                             (size//3, size//3), size//5)
             
-            # Add inner highlight
-            pygame.draw.circle(checkpoint_surf, (255, 255, 255, 100), 
-                             (size//3, size//3), size//4)
-            
-            self.screen.blit(checkpoint_surf, (x + (CELL_SIZE - size)//2, y + (CELL_SIZE - size)//2))
+            self.screen.blit(checkpoint_surf, (x + offset, y + offset))
             
             if cp in self.visited_checkpoints:
-                # Draw checkmark
+                # Checkmark
                 check_surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
                 pygame.draw.line(check_surf, SUCCESS, 
-                               (CELL_SIZE*0.3, CELL_SIZE*0.5), 
-                               (CELL_SIZE*0.45, CELL_SIZE*0.7), 3)
+                               (CELL_SIZE*0.25, CELL_SIZE*0.5), 
+                               (CELL_SIZE*0.45, CELL_SIZE*0.7), 4)
                 pygame.draw.line(check_surf, SUCCESS, 
                                (CELL_SIZE*0.45, CELL_SIZE*0.7), 
-                               (CELL_SIZE*0.7, CELL_SIZE*0.3), 3)
+                               (CELL_SIZE*0.75, CELL_SIZE*0.3), 4)
                 self.screen.blit(check_surf, (x, y))
         
-        # Draw start and goal with modern styling
+        # Draw start and goal with enhanced styling
         start_x, start_y = self.start[1] * CELL_SIZE + 10, self.start[0] * CELL_SIZE + 10
         goal_x, goal_y = self.goal[1] * CELL_SIZE + 10, self.goal[0] * CELL_SIZE + 10
         
-        # Start position
+        # Start position with glow
+        glow_size = int(CELL_SIZE * self.anim_manager.pulse(1.1, 1.3))
+        glow_offset = (CELL_SIZE - glow_size) // 2
+        glow_surf = pygame.Surface((glow_size, glow_size), pygame.SRCALPHA)
+        pygame.draw.circle(glow_surf, (*TERRAIN_COLORS["START"], 100), 
+                         (glow_size//2, glow_size//2), glow_size//2)
+        self.screen.blit(glow_surf, (start_x + glow_offset, start_y + glow_offset))
+        
         start_surf = pygame.Surface((CELL_SIZE-4, CELL_SIZE-4), pygame.SRCALPHA)
-        pygame.draw.rect(start_surf, TERRAIN_COLORS["START"][1], (0, 0, CELL_SIZE-4, CELL_SIZE-4), border_radius=8)
-        pygame.draw.rect(start_surf, (255, 255, 255, 100), (0, 0, CELL_SIZE-4, CELL_SIZE-4), width=2, border_radius=8)
+        pygame.draw.rect(start_surf, TERRAIN_COLORS["START"], (0, 0, CELL_SIZE-4, CELL_SIZE-4), border_radius=8)
+        pygame.draw.rect(start_surf, (255, 255, 255, 150), (0, 0, CELL_SIZE-4, CELL_SIZE-4), width=2, border_radius=8)
         self.screen.blit(start_surf, (start_x+2, start_y+2))
         
-        # Goal position
+        # Goal position - Checkered finish line
         goal_surf = pygame.Surface((CELL_SIZE-4, CELL_SIZE-4), pygame.SRCALPHA)
-        pygame.draw.rect(goal_surf, TERRAIN_COLORS["GOAL"][1], (0, 0, CELL_SIZE-4, CELL_SIZE-4), border_radius=8)
-        pygame.draw.rect(goal_surf, (255, 255, 255, 100), (0, 0, CELL_SIZE-4, CELL_SIZE-4), width=2, border_radius=8)
+        goal_surf.fill((255, 255, 255))  # White background
+        
+        # Draw checkered pattern (black and white squares)
+        checker_size = (CELL_SIZE - 4) // 4  # 4x4 grid of checkers
+        for i in range(4):
+            for j in range(4):
+                checker_x = j * checker_size
+                checker_y = i * checker_size
+                # Alternate black and white
+                if (i + j) % 2 == 0:
+                    pygame.draw.rect(goal_surf, (0, 0, 0), 
+                                   (checker_x, checker_y, checker_size, checker_size))
+                else:
+                    pygame.draw.rect(goal_surf, (255, 255, 255), 
+                                   (checker_x, checker_y, checker_size, checker_size))
+        
+        # Add border
+        pygame.draw.rect(goal_surf, (0, 0, 0), (0, 0, CELL_SIZE-4, CELL_SIZE-4), width=2)
         self.screen.blit(goal_surf, (goal_x+2, goal_y+2))
         
-        # Draw player with modern styling
+        # Add subtle glow effect
+        glow_surf = pygame.Surface((glow_size, glow_size), pygame.SRCALPHA)
+        glow_alpha = int(80 + 40 * self.anim_manager.pulse())
+        pygame.draw.circle(glow_surf, (255, 255, 255, glow_alpha), 
+                         (glow_size//2, glow_size//2), glow_size//2)
+        self.screen.blit(glow_surf, (goal_x + glow_offset, goal_y + glow_offset))
+        
+        # Draw Pacman character
         player_x = self.player_pos[1] * CELL_SIZE + 10 + CELL_SIZE // 2
         player_y = self.player_pos[0] * CELL_SIZE + 10 + CELL_SIZE // 2
+        pacman_size = (CELL_SIZE - 10) // 2
         
-        # Player with gradient and shadow
-        player_shadow = pygame.Surface((CELL_SIZE-10, CELL_SIZE-10), pygame.SRCALPHA)
-        pygame.draw.circle(player_shadow, (0, 0, 0, 100), 
-                         (player_shadow.get_width()//2, player_shadow.get_height()//2+2), 
-                         player_shadow.get_width()//2)
-        self.screen.blit(player_shadow, (player_x - player_shadow.get_width()//2, player_y - player_shadow.get_height()//2 + 2))
+        # Player shadow
+        shadow = pygame.Surface((CELL_SIZE-8, CELL_SIZE-8), pygame.SRCALPHA)
+        pygame.draw.circle(shadow, (0, 0, 0, 120), 
+                         (shadow.get_width()//2, shadow.get_height()//2+2), 
+                         shadow.get_width()//2)
+        self.screen.blit(shadow, (player_x - shadow.get_width()//2, player_y - shadow.get_height()//2 + 2))
         
-        pygame.draw.circle(self.screen, TEXT_WHITE, (player_x, player_y), (CELL_SIZE-10)//2)
-        pygame.draw.circle(self.screen, ACCENT, (player_x, player_y), (CELL_SIZE-10)//2, 3)
+        # Draw Pacman with animated mouth
+        pacman_surf = pygame.Surface((pacman_size * 2, pacman_size * 2), pygame.SRCALPHA)
+        pacman_color = (255, 255, 0)  # Classic Pacman yellow
         
-        # Draw AI (in duel mode)
-        if self.mode == "ai_duel":
+        # Calculate mouth angle based on direction and animation
+        dx, dy = self.player_direction
+        if dx == 0 and dy == 0:
+            # Default to right if no direction
+            base_angle = 0
+        elif dx == -1:  # Up
+            base_angle = 90
+        elif dx == 1:  # Down
+            base_angle = 270
+        elif dy == -1:  # Left
+            base_angle = 180
+        else:  # Right (dy == 1)
+            base_angle = 0
+        
+        # Animate mouth opening/closing
+        mouth_angle = 30 + 20 * self.anim_manager.pulse(0.5, 1.0)  # Mouth opens 30-50 degrees
+        
+        # Draw Pacman as a pie slice (circle with mouth cutout)
+        center = (pacman_size, pacman_size)
+        radius = pacman_size
+        
+        # Calculate mouth opening angles
+        # The mouth opens in the direction of movement
+        mouth_start_deg = base_angle - mouth_angle / 2
+        mouth_end_deg = base_angle + mouth_angle / 2
+        
+        # Convert to radians
+        mouth_start = math.radians(mouth_start_deg)
+        mouth_end = math.radians(mouth_end_deg)
+        
+        # Draw Pacman as a pie slice - we need to draw the full circle MINUS the mouth
+        # So we draw from mouth_end to mouth_start (wrapping around)
+        points = [center]
+        
+        # Start from mouth_end and go counter-clockwise to mouth_start
+        # Calculate total arc length (360 - mouth_angle)
+        total_arc_deg = 360 - mouth_angle
+        num_arc_points = max(20, int(total_arc_deg))
+        
+        # Draw arc from mouth_end to mouth_start (going the long way around)
+        for i in range(num_arc_points + 1):
+            # Interpolate from mouth_end to mouth_start + 360
+            angle_deg = mouth_end_deg + (total_arc_deg * (i / num_arc_points))
+            if angle_deg >= 360:
+                angle_deg -= 360
+            angle = math.radians(angle_deg)
+            x = center[0] + radius * math.cos(angle)
+            y = center[1] - radius * math.sin(angle)  # Negative because pygame y increases downward
+            points.append((x, y))
+        
+        # Draw the pie slice
+        if len(points) > 2:
+            pygame.draw.polygon(pacman_surf, pacman_color, points)
+            # Draw outline for better definition
+            pygame.draw.polygon(pacman_surf, (220, 220, 0), points, 2)
+        
+        # Add eye (positioned based on direction)
+        eye_offset_x = int(radius * 0.3 * math.cos(math.radians(base_angle - 45)))
+        eye_offset_y = -int(radius * 0.3 * math.sin(math.radians(base_angle - 45)))
+        eye_x = center[0] + eye_offset_x
+        eye_y = center[1] + eye_offset_y
+        pygame.draw.circle(pacman_surf, (0, 0, 0), (int(eye_x), int(eye_y)), max(2, radius // 6))
+        
+        # Blit Pacman
+        self.screen.blit(pacman_surf, (player_x - pacman_size, player_y - pacman_size))
+        
+        # Draw AI Ghost (in duel mode)
+        if self.mode == GameMode.AI_DUEL:
             ai_x = self.ai_pos[1] * CELL_SIZE + 10 + CELL_SIZE // 2
             ai_y = self.ai_pos[0] * CELL_SIZE + 10 + CELL_SIZE // 2
+            ghost_size = (CELL_SIZE - 10) // 2
             
-            # AI with gradient and shadow
-            ai_shadow = pygame.Surface((CELL_SIZE-10, CELL_SIZE-10), pygame.SRCALPHA)
-            pygame.draw.circle(ai_shadow, (0, 0, 0, 100), 
-                             (ai_shadow.get_width()//2, ai_shadow.get_height()//2+2), 
-                             ai_shadow.get_width()//2)
-            self.screen.blit(ai_shadow, (ai_x - ai_shadow.get_width()//2, ai_y - ai_shadow.get_height()//2 + 2))
+            # Ghost shadow
+            shadow = pygame.Surface((CELL_SIZE-8, CELL_SIZE-8), pygame.SRCALPHA)
+            pygame.draw.circle(shadow, (0, 0, 0, 120), 
+                             (shadow.get_width()//2, shadow.get_height()//2+2), 
+                             shadow.get_width()//2)
+            self.screen.blit(shadow, (ai_x - shadow.get_width()//2, ai_y - shadow.get_height()//2 + 2))
             
-            pygame.draw.circle(self.screen, DANGER, (ai_x, ai_y), (CELL_SIZE-10)//2)
-            pygame.draw.circle(self.screen, TEXT_WHITE, (ai_x, ai_y), (CELL_SIZE-10)//2, 3)
+            # Draw Ghost with animated wavy bottom
+            ghost_surf = pygame.Surface((ghost_size * 2, int(ghost_size * 2.2)), pygame.SRCALPHA)
+            ghost_color = (255, 0, 0)  # Red ghost (classic Pacman ghost color)
+            
+            center_x = ghost_size
+            center_y = ghost_size
+            radius = ghost_size
+            
+            # Draw ghost body (upper part - semicircle)
+            # Top half circle
+            points = []
+            num_points = 20
+            for i in range(num_points + 1):
+                angle = math.pi * (i / num_points)  # 0 to pi (top half)
+                x = center_x + radius * math.cos(angle)
+                y = center_y - radius * math.sin(angle)
+                points.append((x, y))
+            
+            # Add wavy bottom (animated) - classic ghost shape
+            wave_phase = self.anim_manager.time * 3  # Wave animation speed
+            bottom_y = center_y + radius
+            num_waves = 3  # Number of waves at bottom
+            wave_width = (ghost_size * 2) / num_waves
+            
+            # Start from right side of bottom
+            points.append((ghost_size * 2, bottom_y))
+            
+            # Add wavy points from right to left
+            for i in range(num_waves + 1):
+                x = ghost_size * 2 - (i * wave_width)
+                wave_offset = 3 * math.sin(wave_phase + i * 2)  # Wavy effect
+                y = bottom_y + wave_offset
+                points.append((x, y))
+            
+            # Close the shape back to the semicircle start
+            points.append((0, center_y))  # Back to left side of semicircle
+            
+            # Draw ghost body
+            if len(points) > 2:
+                pygame.draw.polygon(ghost_surf, ghost_color, points)
+                pygame.draw.polygon(ghost_surf, (200, 0, 0), points, 2)  # Darker outline
+            
+            # Draw eyes (two white circles with black pupils)
+            eye_size = max(3, radius // 4)
+            left_eye_x = center_x - radius // 2
+            right_eye_x = center_x + radius // 2
+            eye_y = center_y - radius // 3
+            
+            # White eyes
+            pygame.draw.circle(ghost_surf, (255, 255, 255), (int(left_eye_x), int(eye_y)), eye_size)
+            pygame.draw.circle(ghost_surf, (255, 255, 255), (int(right_eye_x), int(eye_y)), eye_size)
+            
+            # Black pupils (looking in movement direction if available)
+            pupil_size = max(2, eye_size // 2)
+            pupil_offset_x = 0
+            if hasattr(self, 'ai_path') and len(self.ai_path) > 1:
+                # Determine direction from path
+                next_pos = self.ai_path[1] if len(self.ai_path) > 1 else self.ai_path[0]
+                dx = next_pos[0] - self.ai_pos[0]
+                dy = next_pos[1] - self.ai_pos[1]
+                if dx < 0:  # Moving up
+                    pupil_offset_x = -1
+                elif dx > 0:  # Moving down
+                    pupil_offset_x = 1
+                elif dy < 0:  # Moving left
+                    pupil_offset_x = -1
+                elif dy > 0:  # Moving right
+                    pupil_offset_x = 1
+            
+            pygame.draw.circle(ghost_surf, (0, 0, 0), (int(left_eye_x + pupil_offset_x), int(eye_y)), pupil_size)
+            pygame.draw.circle(ghost_surf, (0, 0, 0), (int(right_eye_x + pupil_offset_x), int(eye_y)), pupil_size)
+            
+            # Add subtle glow effect
+            glow_surf = pygame.Surface((ghost_size * 2 + 4, int(ghost_size * 2.2) + 4), pygame.SRCALPHA)
+            glow_alpha = int(80 + 30 * self.anim_manager.pulse())
+            pygame.draw.circle(glow_surf, (*ghost_color, glow_alpha), 
+                             (glow_surf.get_width()//2, glow_surf.get_height()//2), 
+                             glow_surf.get_width()//2)
+            self.screen.blit(glow_surf, (ai_x - glow_surf.get_width()//2, ai_y - glow_surf.get_height()//2))
+            
+            # Blit ghost
+            self.screen.blit(ghost_surf, (ai_x - ghost_size, ai_y - int(ghost_size * 1.1)))
+        
+        # Draw fog of war overlay if enabled (draw AFTER all terrain)
+        if self.fog_of_war:
+            fog_surface = pygame.Surface((grid_width, grid_height), pygame.SRCALPHA)
+            reveal_radius = 3  # Manhattan distance
+            
+            for i in range(GRID_SIZE):
+                for j in range(GRID_SIZE):
+                    pos = (i, j)
+                    # Calculate Manhattan distance from player
+                    dist = abs(i - self.player_pos[0]) + abs(j - self.player_pos[1])
+                    
+                    # Always reveal start and goal positions
+                    if pos == self.start or pos == self.goal:
+                        continue
+                    
+                    # Reveal cells within reveal_radius steps of player
+                    if dist > reveal_radius:
+                        # Calculate fog intensity (darker as distance increases)
+                        fog_intensity = min(220, 180 + (dist - reveal_radius) * 15)
+                        fog_surface.fill((0, 0, 0, fog_intensity), 
+                                       (j * CELL_SIZE, i * CELL_SIZE, CELL_SIZE, CELL_SIZE))
+            
+            # Blit fog overlay on top of everything
+            self.screen.blit(fog_surface, (10, 10))
     
     def draw_info_panel(self):
-        """Draw modern information panel"""
+        """Draw enhanced information panel (compact version)"""
         panel_x = GRID_SIZE * CELL_SIZE + 30
-        y_offset = 20
+        y_offset = 15
+        spacing = 8  # Reduced spacing between panels
         
-        # Panel background with rounded corners
-        self.draw_rounded_rect(self.screen, (panel_x-10, 10, INFO_PANEL_WIDTH, WINDOW_HEIGHT-20), CARD_BG, 12)
+        # Panel background
+        self.draw_rounded_rect(self.screen, (panel_x-10, 10, INFO_PANEL_WIDTH, WINDOW_HEIGHT-20), 
+                              CARD_BG, 12, 2, LIGHT_BG)
         
-        # Title with accent underline
-        title = self.title_font.render("MazeRunner X", True, TEXT_WHITE)
+        # Title (smaller)
+        title = self.heading_font.render("MazeRunner X", True, TEXT_WHITE)
         self.screen.blit(title, (panel_x, y_offset))
+        pygame.draw.rect(self.screen, ACCENT, (panel_x, y_offset+28, 200, 2), border_radius=1)
+        y_offset += 40
         
-        # Underline
-        pygame.draw.rect(self.screen, ACCENT, (panel_x, y_offset+35, 200, 3), border_radius=2)
-        y_offset += 60
+        # Mode card (compact)
+        mode_height = 55
+        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, mode_height), 
+                              LIGHT_BG, 6)
+        mode_label = self.tiny_font.render("GAME MODE", True, TEXT_GRAY)
+        self.screen.blit(mode_label, (panel_x+12, y_offset+8))
+        mode_value = self.body_font.render(self.mode.value.upper().replace("_", " "), True, TEXT_WHITE)
+        self.screen.blit(mode_value, (panel_x+12, y_offset+25))
+        y_offset += mode_height + spacing
         
-        # Mode card
-        mode_card_height = 70
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, mode_card_height), LIGHT_BG, 8)
-        
-        mode_text = self.body_font.render("GAME MODE", True, TEXT_GRAY)
-        self.screen.blit(mode_text, (panel_x+15, y_offset+10))
-        
-        mode_value = self.heading_font.render(self.mode.upper(), True, TEXT_WHITE)
-        self.screen.blit(mode_value, (panel_x+15, y_offset+35))
-        
-        y_offset += mode_card_height + 15
-        
-        # Algorithm card
-        algo_card_height = 70
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, algo_card_height), LIGHT_BG, 8)
-        
-        algo_text = self.body_font.render("ALGORITHM", True, TEXT_GRAY)
-        self.screen.blit(algo_text, (panel_x+15, y_offset+10))
-        
+        # Algorithm card (compact)
+        algo_height = 55
+        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, algo_height), 
+                              LIGHT_BG, 6)
+        algo_label = self.tiny_font.render("ALGORITHM", True, TEXT_GRAY)
+        self.screen.blit(algo_label, (panel_x+12, y_offset+8))
         algo_names = {
-            "dijkstra": "Dijkstra",
-            "astar_manhattan": "A* (Manhattan)",
-            "astar_euclidean": "A* (Euclidean)",
-            "bidirectional": "Bidirectional A*",
-            "multi_goal": "Multi-Goal"
+            Algorithm.DIJKSTRA: "Dijkstra",
+            Algorithm.ASTAR_MANHATTAN: "A* (Manhattan)",
+            Algorithm.ASTAR_EUCLIDEAN: "A* (Euclidean)",
+            Algorithm.BIDIRECTIONAL: "Bidirectional A*",
+            Algorithm.MULTI_GOAL: "Multi-Goal"
         }
-        algo_value = self.heading_font.render(algo_names[self.algorithm], True, TEXT_WHITE)
-        self.screen.blit(algo_value, (panel_x+15, y_offset+35))
+        algo_value = self.body_font.render(algo_names[self.algorithm], True, TEXT_WHITE)
+        self.screen.blit(algo_value, (panel_x+12, y_offset+25))
+        y_offset += algo_height + spacing
         
-        y_offset += algo_card_height + 15
+        # Player stats card (highlighted and prominent)
+        num_stats = 3 + (1 if self.energy_system else 0)
+        player_height = 35 + num_stats * 20 + (10 if self.energy_system else 0)
         
-        # Player stats card
-        player_card_height = 120
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, player_card_height), LIGHT_BG, 8)
+        # Draw highlighted background with accent border
+        player_card_bg = (50, 55, 80)  # Slightly brighter than LIGHT_BG
+        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, player_height), 
+                              player_card_bg, 8, 3, ACCENT)  # 3px accent border
         
-        player_title = self.body_font.render("PLAYER STATS", True, TEXT_GRAY)
-        self.screen.blit(player_title, (panel_x+15, y_offset+10))
+        # Highlighted title with accent color
+        player_title = self.small_font.render("PLAYER STATS", True, ACCENT_LIGHT)  # Brighter, larger font
+        self.screen.blit(player_title, (panel_x+12, y_offset+10))
+        
+        # Add accent underline
+        pygame.draw.rect(self.screen, ACCENT, (panel_x+12, y_offset+28, INFO_PANEL_WIDTH-44, 2), border_radius=1)
         
         stats = [
-            f"Cost: {self.player_cost}",
-            f"Position: {self.player_pos}",
+            f"Cost: {self.player_cost:.1f}",
+            f"Pos: ({self.player_pos[0]}, {self.player_pos[1]})",
             f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}",
         ]
         
+        if self.energy_system:
+            energy_pct = (self.player_energy / self.max_energy) * 100
+            stats.append(f"Energy: {energy_pct:.0f}%")
+            # Energy bar (compact)
+            bar_width = INFO_PANEL_WIDTH - 44
+            bar_height = 7
+            bar_x = panel_x + 12
+            bar_y = y_offset + 35 + num_stats * 20
+            pygame.draw.rect(self.screen, DARK_BG, (bar_x, bar_y, bar_width, bar_height), border_radius=3)
+            fill_width = int(bar_width * (self.player_energy / self.max_energy))
+            energy_color = SUCCESS if energy_pct > 50 else WARNING if energy_pct > 25 else DANGER
+            pygame.draw.rect(self.screen, energy_color, (bar_x, bar_y, fill_width, bar_height), border_radius=3)
+            # Add glow to energy bar
+            if fill_width > 0:
+                glow_surf = pygame.Surface((fill_width, bar_height), pygame.SRCALPHA)
+                glow_surf.fill((*energy_color, 100))
+                self.screen.blit(glow_surf, (bar_x, bar_y))
+        
+        # Draw stats with better visibility
         for i, stat in enumerate(stats):
-            surf = self.small_font.render(stat, True, TEXT_WHITE)
-            self.screen.blit(surf, (panel_x+15, y_offset+40 + i*25))
+            # Use body font for better readability
+            surf = self.body_font.render(stat, True, TEXT_WHITE)
+            self.screen.blit(surf, (panel_x+12, y_offset+35 + i*20))
         
-        y_offset += player_card_height + 15
+        y_offset += player_height + spacing
         
-        # AI stats card (if in duel mode)
-        if self.mode == "ai_duel" or self.show_ai_path:
-            ai_card_height = 140
-            self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, ai_card_height), LIGHT_BG, 8)
+        # AI stats card (compact, conditional)
+        if self.mode == GameMode.AI_DUEL or self.show_ai_path:
+            num_ai_stats = 4 + (2 if self.mode == GameMode.AI_DUEL else 0)
+            ai_height = 30 + num_ai_stats * 18
+            self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, ai_height), 
+                                  LIGHT_BG, 6)
+            ai_title = self.tiny_font.render("AI STATS", True, TEXT_GRAY)
+            self.screen.blit(ai_title, (panel_x+12, y_offset+8))
             
-            ai_title = self.body_font.render("AI STATS", True, TEXT_GRAY)
-            self.screen.blit(ai_title, (panel_x+15, y_offset+10))
-            
-            ai_stats = [
-                f"Path Cost: {self.ai_cost}",
-                f"Nodes Explored: {self.nodes_explored}",
-                f"Computation: {self.algorithm_time:.2f}ms",
-                f"Path Length: {len(self.ai_path)}",
-            ]
+            if self.pathfinding_result:
+                ai_stats = [
+                    f"Total Cost: {self.pathfinding_result.cost:.1f}",
+                    f"Path Length: {len(self.ai_path)}",
+                    f"Time Taken: {self.pathfinding_result.computation_time:.2f}ms",
+                    f"Nodes Explored: {self.pathfinding_result.nodes_explored}",
+                ]
+                if self.mode == GameMode.AI_DUEL:
+                    ai_stats.append(f"Pos: ({self.ai_pos[0]}, {self.ai_pos[1]})")
+                    ai_stats.append(f"AI Cost: {self.ai_cost:.1f}")
+            else:
+                ai_stats = ["No path computed"]
             
             for i, stat in enumerate(ai_stats):
-                surf = self.small_font.render(stat, True, TEXT_WHITE)
-                self.screen.blit(surf, (panel_x+15, y_offset+40 + i*25))
+                surf = self.tiny_font.render(stat, True, TEXT_WHITE)
+                self.screen.blit(surf, (panel_x+12, y_offset+28 + i*18))
             
-            if self.mode == "ai_duel":
-                ai_pos_text = f"Position: {self.ai_pos}"
-                surf = self.small_font.render(ai_pos_text, True, TEXT_WHITE)
-                self.screen.blit(surf, (panel_x+15, y_offset+140))
-            
-            y_offset += ai_card_height + 15
+            y_offset += ai_height + spacing
         
-        # Controls card
-        controls_card_height = 220
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, controls_card_height), LIGHT_BG, 8)
+        # Algorithm comparison (extension feature, compact)
+        if self.algorithm_comparison and self.comparison_results:
+            comp_height = 30 + len(self.comparison_results) * 22 + 5
+            # Check if it fits
+            if y_offset + comp_height < WINDOW_HEIGHT - 20:
+                self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, comp_height), 
+                                      LIGHT_BG, 6)
+                comp_title = self.tiny_font.render("ALGORITHM COMPARISON", True, TEXT_GRAY)
+                self.screen.blit(comp_title, (panel_x+12, y_offset+8))
+                
+                algo_names_short = {
+                    Algorithm.DIJKSTRA: "Dijkstra",
+                    Algorithm.ASTAR_MANHATTAN: "A* (M)",
+                    Algorithm.ASTAR_EUCLIDEAN: "A* (E)",
+                    Algorithm.BIDIRECTIONAL: "Bidir A*"
+                }
+                
+                y_comp = y_offset + 28
+                for algo, result in self.comparison_results.items():
+                    text = f"{algo_names_short.get(algo, 'Unknown')}: {result.cost:.1f}, {result.nodes_explored}n, {result.computation_time:.1f}ms"
+                    surf = self.tiny_font.render(text, True, TEXT_WHITE)
+                    self.screen.blit(surf, (panel_x+12, y_comp))
+                    y_comp += 22
+                
+                y_offset += comp_height + spacing
         
-        controls_title = self.body_font.render("CONTROLS", True, TEXT_GRAY)
-        self.screen.blit(controls_title, (panel_x+15, y_offset+10))
-        
+        # Controls card (compact, scrollable if needed)
         controls = [
-            "Arrow Keys - Move Player",
-            "SPACE - Compute AI Path",
-            "V - Toggle Path View",
-            "A - Change Algorithm",
-            "M - Change Game Mode",
-            "R - Reset Game",
-            "H - Show Hint"
+            "Arrow Keys - Move",
+            "Mouse Click - Move",
+            "SPACE - Compute Path",
+            "V - Toggle Path",
+            "D - Debug View",
+            "A - Algorithm",
+            "M - Mode",
+            "R - Reset",
+            "H - Hint",
+            "F - Fog of War",
+            "E - Energy",
+            "C - Compare"
         ]
         
-        for i, control in enumerate(controls):
-            surf = self.small_font.render(control, True, TEXT_WHITE)
-            self.screen.blit(surf, (panel_x+15, y_offset+40 + i*25))
+        # Calculate available space
+        remaining_space = WINDOW_HEIGHT - y_offset - 20
+        controls_height = min(30 + len(controls) * 16, remaining_space - 10)
+        max_visible_controls = (controls_height - 30) // 16
         
-        y_offset += controls_card_height + 15
+        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, controls_height), 
+                              LIGHT_BG, 6)
+        controls_title = self.tiny_font.render("CONTROLS", True, TEXT_GRAY)
+        self.screen.blit(controls_title, (panel_x+12, y_offset+8))
         
-        # Legend card
-        legend_card_height = 180
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, legend_card_height), LIGHT_BG, 8)
+        for i, control in enumerate(controls[:max_visible_controls]):
+            surf = self.tiny_font.render(control, True, TEXT_WHITE)
+            self.screen.blit(surf, (panel_x+12, y_offset+28 + i*16))
         
-        legend_title = self.body_font.render("TERRAIN COSTS", True, TEXT_GRAY)
-        self.screen.blit(legend_title, (panel_x+15, y_offset+10))
+        y_offset += controls_height + spacing
         
+        # Legend card (compact, only if space available)
         legend = [
-            ("Grass = 1", TERRAIN_COLORS["GRASS"][1]),
-            ("Water = 3", TERRAIN_COLORS["WATER"][1]),
-            ("Mud = 5", TERRAIN_COLORS["MUD"][1]),
-            ("Lava = X", TERRAIN_COLORS["LAVA"][1]),
+            ("Grass = 1", TERRAIN_COLORS["GRASS"]),
+            ("Water = 3", TERRAIN_COLORS["WATER"]),
+            ("Mud = 5", TERRAIN_COLORS["MUD"]),
+            ("Lava = ∞", TERRAIN_COLORS["LAVA"]),
         ]
         
-        for i, (text, color) in enumerate(legend):
-            surf = self.small_font.render(text, True, TEXT_WHITE)
-            self.screen.blit(surf, (panel_x+15, y_offset+40 + i*30))
-            pygame.draw.rect(self.screen, color, (panel_x+120, y_offset+40 + i*30, 20, 15), border_radius=3)
+        if y_offset + 100 < WINDOW_HEIGHT - 10:
+            legend_height = 30 + len(legend) * 20
+            self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, legend_height), 
+                                  LIGHT_BG, 6)
+            legend_title = self.tiny_font.render("TERRAIN COSTS", True, TEXT_GRAY)
+            self.screen.blit(legend_title, (panel_x+12, y_offset+8))
+            
+            for i, (text, color) in enumerate(legend):
+                surf = self.tiny_font.render(text, True, TEXT_WHITE)
+                self.screen.blit(surf, (panel_x+12, y_offset+28 + i*20))
+                pygame.draw.rect(self.screen, color, (panel_x+110, y_offset+28 + i*20, 20, 14), border_radius=2)
         
-        # Game over message
+        # Game over overlay
         if self.game_over:
-            # Semi-transparent overlay
             overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 180))
+            overlay.fill((0, 0, 0, 200))
             self.screen.blit(overlay, (0, 0))
             
-            # Winner card
-            winner_card_width = 400
-            winner_card_height = 200
-            card_x = (WINDOW_WIDTH - winner_card_width) // 2
-            card_y = (WINDOW_HEIGHT - winner_card_height) // 2
+            winner_width = 450
+            winner_height = 220
+            card_x = (WINDOW_WIDTH - winner_width) // 2
+            card_y = (WINDOW_HEIGHT - winner_height) // 2
             
-            self.draw_rounded_rect(self.screen, (card_x, card_y, winner_card_width, winner_card_height), CARD_BG, 16)
+            self.draw_rounded_rect(self.screen, (card_x, card_y, winner_width, winner_height), 
+                                  CARD_BG, 16, 3, ACCENT)
             
             winner_text = f"{self.winner} WINS!"
-            winner_surf = self.title_font.render(winner_text, True, 
-                                              SUCCESS if self.winner == "Player" else DANGER)
-            self.screen.blit(winner_surf, (card_x + (winner_card_width - winner_surf.get_width()) // 2, card_y + 50))
+            winner_color = SUCCESS if self.winner == "Player" else DANGER
+            winner_surf = self.title_font.render(winner_text, True, winner_color)
+            self.screen.blit(winner_surf, (card_x + (winner_width - winner_surf.get_width()) // 2, card_y + 50))
+            
+            if self.game_over_reason:
+                reason_surf = self.body_font.render(self.game_over_reason, True, TEXT_GRAY)
+                self.screen.blit(reason_surf, (card_x + (winner_width - reason_surf.get_width()) // 2, card_y + 100))
             
             restart_text = "Press R to restart"
             restart_surf = self.body_font.render(restart_text, True, TEXT_GRAY)
-            self.screen.blit(restart_surf, (card_x + (winner_card_width - restart_surf.get_width()) // 2, card_y + 120))
+            self.screen.blit(restart_surf, (card_x + (winner_width - restart_surf.get_width()) // 2, card_y + 150))
     
     def run(self):
         """Main game loop"""
         running = True
         ai_move_timer = 0
+        last_time = time.time()
         
         while running:
+            current_time = time.time()
+            dt = current_time - last_time
+            last_time = current_time
+            
             self.clock.tick(60)
             
-            # Update animation
-            self.animation_progress += 0.05 * self.animation_direction
-            if self.animation_progress >= 1.0 or self.animation_progress <= 0.0:
-                self.animation_direction *= -1
+            # Update animations
+            self.anim_manager.update(dt)
             
             # Handle events
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
+                
+                # Mouse click control
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    if event.button == 1:  # Left mouse button
+                        mouse_x, mouse_y = event.pos
+                        # Check if click is within the grid area
+                        grid_start_x = 10
+                        grid_start_y = 10
+                        grid_width = GRID_SIZE * CELL_SIZE
+                        grid_height = GRID_SIZE * CELL_SIZE
+                        
+                        if (grid_start_x <= mouse_x < grid_start_x + grid_width and
+                            grid_start_y <= mouse_y < grid_start_y + grid_height):
+                            # Calculate which cell was clicked
+                            cell_j = (mouse_x - grid_start_x) // CELL_SIZE
+                            cell_i = (mouse_y - grid_start_y) // CELL_SIZE
+                            
+                            if 0 <= cell_i < GRID_SIZE and 0 <= cell_j < GRID_SIZE:
+                                target_pos = (cell_i, cell_j)
+                                
+                                # Check if target is valid (not lava)
+                                if self.grid[cell_i][cell_j] != TerrainType.LAVA:
+                                    # Calculate path to target
+                                    path_result = self.a_star(tuple(self.player_pos), target_pos, "manhattan")
+                                    
+                                    if path_result.path and len(path_result.path) > 1:
+                                        # Move one step toward the target
+                                        next_step = path_result.path[1]
+                                        dx = next_step[0] - self.player_pos[0]
+                                        dy = next_step[1] - self.player_pos[1]
+                                        self.move_player(dx, dy)
                     
                 if event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_UP:
@@ -798,41 +1595,95 @@ class MazeRunner:
                         self.compute_ai_path()
                     elif event.key == pygame.K_v:
                         self.show_ai_path = not self.show_ai_path
+                    elif event.key == pygame.K_d:
+                        self.show_debug_view = not self.show_debug_view
                     elif event.key == pygame.K_h:
-                        # Hint system - show next best move
-                        path, _, _ = self.a_star(tuple(self.player_pos), self.goal)
-                        if len(path) > 1:
+                        # Hint system
+                        result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                        if result.path and len(result.path) > 1:
                             self.show_ai_path = True
-                            self.ai_path = path
+                            self.ai_path = result.path
+                            self.pathfinding_result = result
                     elif event.key == pygame.K_m:
                         # Cycle through modes
-                        modes = ["explore", "dynamic", "ai_duel"]
+                        modes = list(GameMode)
                         current_idx = modes.index(self.mode)
                         self.mode = modes[(current_idx + 1) % len(modes)]
-                        if self.mode == "ai_duel":
+                        if self.mode == GameMode.AI_DUEL:
                             self.compute_ai_path()
+                        elif self.mode == GameMode.MULTI_GOAL:
+                            self.init_maze()  # Regenerate with proper checkpoints
                     elif event.key == pygame.K_a:
                         # Cycle through algorithms
-                        algorithms = ["dijkstra", "astar_manhattan", "astar_euclidean", "bidirectional", "multi_goal"]
+                        algorithms = list(Algorithm)
                         current_idx = algorithms.index(self.algorithm)
                         self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
-                        print(f"Algorithm changed to: {self.algorithm}")
+                        if self.show_ai_path or self.mode == GameMode.AI_DUEL:
+                            self.compute_ai_path()
                     elif event.key == pygame.K_r:
                         self.__init__()
+                    elif event.key == pygame.K_f:
+                        # Toggle fog of war
+                        self.fog_of_war = not self.fog_of_war
+                    elif event.key == pygame.K_e:
+                        # Toggle energy system
+                        self.energy_system = not self.energy_system
+                        if self.energy_system:
+                            self.player_energy = self.max_energy
+                    elif event.key == pygame.K_c:
+                        # Toggle algorithm comparison
+                        self.algorithm_comparison = not self.algorithm_comparison
+                        if self.algorithm_comparison:
+                            self.compute_all_algorithms_comparison()
             
-            # Dynamic obstacles (in dynamic mode)
-            if self.mode == "dynamic":
+            # Update systems
+            self.update_rewards()
+            
+            # Energy drain
+            if self.energy_system and not self.game_over:
+                self.player_energy = max(0, self.player_energy - self.energy_drain_rate * dt * 60)
+                if self.player_energy <= 0:
+                    self.game_over = True
+                    self.winner = "AI"
+                    self.game_over_reason = "Out of energy"
+            
+            # Dynamic obstacles
+            if self.mode == GameMode.DYNAMIC:
                 self.obstacle_timer += 1
                 if self.obstacle_timer >= self.obstacle_interval:
                     self.add_dynamic_obstacle()
                     self.obstacle_timer = 0
+                    
+                    # Check if player is blocked after obstacles are placed
+                    if not self.game_over:
+                        if self.check_player_blocked():
+                            self.game_over = True
+                            self.winner = "AI"
+                            self.game_over_reason = "Blocked by obstacles - No path to goal"
             
-            # AI movement (in duel mode)
-            if self.mode == "ai_duel" and not self.game_over:
+            # AI movement (in duel mode) - faster movement
+            if self.mode == GameMode.AI_DUEL and not self.game_over:
                 ai_move_timer += 1
-                if ai_move_timer >= 30:  # AI moves every 30 frames
+                if ai_move_timer >= 15:  # Faster: every 15 frames instead of 30
                     self.move_ai()
                     ai_move_timer = 0
+            
+            # Check if player is stuck or blocked (in dynamic mode, check for blocking more frequently)
+            self.stuck_check_timer += 1
+            check_interval = 30 if self.mode == GameMode.DYNAMIC else 60  # Check more frequently in dynamic mode
+            if self.stuck_check_timer >= check_interval:
+                if self.mode == GameMode.DYNAMIC:
+                    # In dynamic mode, check if completely blocked
+                    if self.check_player_blocked():
+                        self.game_over = True
+                        self.winner = "AI"
+                        self.game_over_reason = "Blocked by obstacles - No path to goal"
+                elif self.check_player_stuck():
+                    # In other modes, check if stuck
+                    self.game_over = True
+                    self.winner = "AI"
+                    self.game_over_reason = "Player is stuck"
+                self.stuck_check_timer = 0
             
             # Draw everything
             self.screen.fill(DARK_BG)
