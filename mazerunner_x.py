@@ -3,6 +3,8 @@ import heapq
 import random
 import time
 import math
+import homescreen
+import button
 from collections import deque
 from enum import Enum
 from typing import List, Tuple, Set, Optional, Dict
@@ -113,12 +115,24 @@ class AnimationManager:
 # MAIN GAME CLASS
 # ============================================================================
 
+
+
 class MazeRunner:
-    def __init__(self):
+    def __init__(self, selected_mode: str = "explore"):
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         pygame.display.set_caption("MazeRunner X - Intelligent Pathfinding")
         self.clock = pygame.time.Clock()
+        self.homescreen = homescreen.HomeScreen(self.screen)
+        if selected_mode == "explore":
+            self.mode = GameMode.EXPLORE
+        elif selected_mode == "dynamic":
+            self.mode = GameMode.DYNAMIC
+        elif selected_mode == "multi_goal":
+            self.mode = GameMode.MULTI_GOAL
+        elif selected_mode == "ai_duel":
+            self.mode = GameMode.AI_DUEL
         
+
         # Initialize fonts
         self._init_fonts()
         
@@ -149,8 +163,7 @@ class MazeRunner:
         self.algorithm = Algorithm.ASTAR_MANHATTAN
         self.pathfinding_result = None
         
-        # Game mode
-        self.mode = GameMode.EXPLORE
+        # Game mode for Explore
         self.ai_computing = False
         self.show_ai_path = False
         self.show_debug_view = False  # Toggle for AI visualization details
@@ -226,7 +239,10 @@ class MazeRunner:
         
         # Add checkpoints in strategic locations
         self.checkpoints = []
-        num_checkpoints = 3 if self.mode == GameMode.MULTI_GOAL else 2
+        if self.mode == GameMode.MULTI_GOAL:
+            num_checkpoints = 3
+        else:
+            num_checkpoints = 2
         for _ in range(num_checkpoints):
             attempts = 0
             while attempts < 50:
@@ -236,7 +252,7 @@ class MazeRunner:
                         self.checkpoints.append((x, y))
                         break
                 attempts += 1
-    
+
     def get_neighbors(self, pos: Tuple[int, int]) -> List[Tuple[int, int]]:
         """Get valid neighbors for a position"""
         x, y = pos
@@ -1694,5 +1710,17 @@ class MazeRunner:
         pygame.quit()
 
 if __name__ == "__main__":
-    game = MazeRunner()
+    # Initialize screen first for menu
+    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+    menu = homescreen.HomeScreen(screen)    
+    selected_mode = None
+    while selected_mode is None:
+        menu.main_menu(screen)
+        result = menu.mode_menu(screen)
+        if result == "back":
+            continue
+        else:
+            selected_mode = result
+    # Now create game with selected mode
+    game = MazeRunner(selected_mode)
     game.run()
