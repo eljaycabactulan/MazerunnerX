@@ -1,4 +1,5 @@
 import pygame
+import os
 import heapq
 import random
 import time
@@ -26,9 +27,9 @@ INFO_PANEL_WIDTH = 380
 DARK_BG = (15, 15, 25)
 LIGHT_BG = (28, 30, 45)
 CARD_BG = (40, 43, 62)
-ACCENT = (99, 102, 241)
-ACCENT_LIGHT = (129, 140, 248)
-ACCENT_DARK = (67, 56, 202)
+ACCENT = (34, 197, 94)
+ACCENT_LIGHT = (102, 255, 153)
+ACCENT_DARK = (16, 137, 64)
 SUCCESS = (34, 197, 94)
 WARNING = (251, 191, 36)
 DANGER = (239, 68, 68)
@@ -135,6 +136,20 @@ class MazeRunner:
 
         # Initialize fonts
         self._init_fonts()
+        # Load or generate background
+        try:
+            bg_path = os.path.join('assets', 'background.png')
+            if os.path.exists(bg_path):
+                bg_image = pygame.image.load(bg_path).convert()
+                self.background = pygame.transform.smoothscale(bg_image, (WINDOW_WIDTH, WINDOW_HEIGHT))
+            else:
+                self.background = self._create_placeholder_background()
+        except Exception:
+            self.background = self._create_placeholder_background()
+        # Return-to-menu control
+        self.return_to_menu = False
+        # Button rectangle (positioned on top-right HUD)
+        self.menu_button_rect = pygame.Rect(WINDOW_WIDTH - 140, 8, 120, 32)
         
         # Game state
         self.grid = [[TerrainType.GRASS for _ in range(GRID_SIZE)] for _ in range(GRID_SIZE)]
@@ -1297,7 +1312,7 @@ class MazeRunner:
             # Blit ghost
             self.screen.blit(ghost_surf, (ai_x - ghost_size, ai_y - int(ghost_size * 1.1)))
         
-        # Draw fog of war overlay if enabled (draw AFTER all terrain)
+        # Draw fog of war overlay if enabled
         if self.fog_of_war:
             fog_surface = pygame.Surface((grid_width, grid_height), pygame.SRCALPHA)
             reveal_radius = 3  # Manhattan distance
@@ -1321,9 +1336,50 @@ class MazeRunner:
             
             # Blit fog overlay on top of everything
             self.screen.blit(fog_surface, (10, 10))
+
+    def _create_placeholder_background(self):
+        """Create a procedural gradient placeholder background Surface."""
+        surf = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
+        # Vertical gradient
+        for y in range(WINDOW_HEIGHT):
+            t = y / max(1, WINDOW_HEIGHT - 1)
+            r = int(DARK_BG[0] * (1 - t) + LIGHT_BG[0] * t)
+            g = int(DARK_BG[1] * (1 - t) + LIGHT_BG[1] * t)
+            b = int(DARK_BG[2] * (1 - t) + LIGHT_BG[2] * t)
+            pygame.draw.line(surf, (r, g, b), (0, y), (WINDOW_WIDTH, y))
+
+        # Add subtle vignette (single dark circle for performance)
+        vignette = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        pygame.draw.circle(vignette, (0, 0, 0, 100), (WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2),
+                           int(max(WINDOW_WIDTH, WINDOW_HEIGHT) * 0.6))
+        surf.blit(vignette, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+
+        # Add subtle stars / noise
+        noise = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        rnd = random.Random(42)
+        for _ in range(120):
+            x = rnd.randrange(0, WINDOW_WIDTH)
+            y = rnd.randrange(0, WINDOW_HEIGHT)
+            col = (255, 255, 255, rnd.randrange(8, 32))
+            noise.set_at((x, y), col)
+        surf.blit(noise, (0, 0))
+        return surf
     
     def draw_info_panel(self):
         """Draw enhanced information panel (compact version)"""
+        # Top HUD bar (semi-transparent) — shows title and current mode
+        try:
+            hud = pygame.Surface((WINDOW_WIDTH, 48), pygame.SRCALPHA)
+            hud.fill((0, 0, 0, 120))
+            title = self.title_font.render("MazeRunner X", True, TEXT_WHITE)
+            hud.blit(title, (16, 8))
+            mode_text = self.small_font.render(self.mode.value.upper(), True, ACCENT_LIGHT)
+            hud.blit(mode_text, (220, 12))
+            # Blit HUD on top of background/grid (will be drawn when this panel is called)
+            self.screen.blit(hud, (0, 0))
+            # (Button moved to the bottom of the info panel)
+        except Exception:
+            pass
         panel_x = GRID_SIZE * CELL_SIZE + 30
         y_offset = 15
         spacing = 8  # Reduced spacing between panels
@@ -1370,7 +1426,7 @@ class MazeRunner:
         player_height = 35 + num_stats * 20 + (10 if self.energy_system else 0)
         
         # Draw highlighted background with accent border
-        player_card_bg = (50, 55, 80)  # Slightly brighter than LIGHT_BG
+        player_card_bg = (50, 55, 80)  # Slightly lighter than CARD_BG
         self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, player_height), 
                               player_card_bg, 8, 3, ACCENT)  # 3px accent border
         
@@ -1473,6 +1529,7 @@ class MazeRunner:
             "Mouse Click - Move",
             "SPACE - Compute Path",
             "V - Toggle Path",
+            "P - Music",
             "D - Debug View",
             "A - Algorithm",
             "M - Mode",
@@ -1545,6 +1602,24 @@ class MazeRunner:
             restart_text = "Press R to restart"
             restart_surf = self.body_font.render(restart_text, True, TEXT_GRAY)
             self.screen.blit(restart_surf, (card_x + (winner_width - restart_surf.get_width()) // 2, card_y + 150))
+
+        # Draw "Return to Menu" button at the bottom of the info panel
+        try:
+            panel_x = GRID_SIZE * CELL_SIZE + 30
+            btn_w = INFO_PANEL_WIDTH - 40
+            btn_h = 40
+            btn_x = panel_x + 20
+            btn_y = WINDOW_HEIGHT - btn_h - 18
+            # store rect for click handling
+            self.menu_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
+            # Prepare button label
+            btn_text = self.body_font.render("Return to Menu", True, TEXT_WHITE)
+            # Draw button
+            self.draw_rounded_rect(self.screen, (btn_x, btn_y, btn_w, btn_h), (60, 63, 80), 10, 1, LIGHT_BG)
+
+            self.screen.blit(btn_text, (btn_x + (btn_w - btn_text.get_width()) // 2, btn_y + (btn_h - btn_text.get_height()) // 2))
+        except Exception:
+            pass
     
     def run(self):
         """Main game loop"""
@@ -1571,26 +1646,35 @@ class MazeRunner:
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:  # Left mouse button
                         mouse_x, mouse_y = event.pos
+                        # If the return-to-menu button was clicked, exit to menu
+                        try:
+                            if self.menu_button_rect.collidepoint((mouse_x, mouse_y)):
+                                self.return_to_menu = True
+                                running = False
+                                break
+                        except Exception:
+                            pass
+
                         # Check if click is within the grid area
                         grid_start_x = 10
                         grid_start_y = 10
                         grid_width = GRID_SIZE * CELL_SIZE
                         grid_height = GRID_SIZE * CELL_SIZE
-                        
+
                         if (grid_start_x <= mouse_x < grid_start_x + grid_width and
                             grid_start_y <= mouse_y < grid_start_y + grid_height):
                             # Calculate which cell was clicked
                             cell_j = (mouse_x - grid_start_x) // CELL_SIZE
                             cell_i = (mouse_y - grid_start_y) // CELL_SIZE
-                            
+
                             if 0 <= cell_i < GRID_SIZE and 0 <= cell_j < GRID_SIZE:
                                 target_pos = (cell_i, cell_j)
-                                
+
                                 # Check if target is valid (not lava)
                                 if self.grid[cell_i][cell_j] != TerrainType.LAVA:
                                     # Calculate path to target
                                     path_result = self.a_star(tuple(self.player_pos), target_pos, "manhattan")
-                                    
+
                                     if path_result.path and len(path_result.path) > 1:
                                         # Move one step toward the target
                                         next_step = path_result.path[1]
@@ -1613,6 +1697,16 @@ class MazeRunner:
                         self.show_ai_path = not self.show_ai_path
                     elif event.key == pygame.K_d:
                         self.show_debug_view = not self.show_debug_view
+                    elif event.key == pygame.K_p:
+                        # Toggle background music pause/unpause (mute/unmute)
+                        try:
+                            if pygame.mixer.get_init():
+                                if pygame.mixer.music.get_busy():
+                                    pygame.mixer.music.pause()
+                                else:
+                                    pygame.mixer.music.unpause()
+                        except Exception:
+                            pass
                     elif event.key == pygame.K_h:
                         # Hint system
                         result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
@@ -1701,26 +1795,46 @@ class MazeRunner:
                     self.game_over_reason = "Player is stuck"
                 self.stuck_check_timer = 0
             
-            # Draw everything
-            self.screen.fill(DARK_BG)
+            # Draw everything (background or fallback fill)
+            if getattr(self, 'background', None):
+                try:
+                    self.screen.blit(self.background, (0, 0))
+                except Exception:
+                    self.screen.fill(DARK_BG)
+            else:
+                self.screen.fill(DARK_BG)
             self.draw_grid()
             self.draw_info_panel()
             pygame.display.flip()
         
-        pygame.quit()
+        # If returning to the menu, keep the display active; otherwise quit pygame
+        if not getattr(self, 'return_to_menu', False):
+            pygame.quit()
 
 if __name__ == "__main__":
     # Initialize screen first for menu
     screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
-    menu = homescreen.HomeScreen(screen)    
-    selected_mode = None
-    while selected_mode is None:
-        menu.main_menu(screen)
-        result = menu.mode_menu(screen)
-        if result == "back":
+    menu = homescreen.HomeScreen(screen)
+
+    # Main loop: show menu, run game, allow returning to menu
+    while True:
+        selected_mode = None
+        while selected_mode is None:
+            menu.main_menu(screen)
+            result = menu.mode_menu(screen)
+            if result == "back":
+                continue
+            else:
+                selected_mode = result
+
+        if selected_mode is None:
+            break
+
+        game = MazeRunner(selected_mode)
+        game.run()
+
+        # If the game requested a return to menu, loop back; otherwise exit
+        if getattr(game, 'return_to_menu', False):
             continue
         else:
-            selected_mode = result
-    # Now create game with selected mode
-    game = MazeRunner(selected_mode)
-    game.run()
+            break
