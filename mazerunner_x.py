@@ -148,8 +148,6 @@ class MazeRunner:
             self.background = self._create_placeholder_background()
         # Return-to-menu control
         self.return_to_menu = False
-        # Button rectangle (positioned on top-right HUD)
-        self.menu_button_rect = pygame.Rect(WINDOW_WIDTH - 140, 8, 120, 32)
         
         # Game state
         self.grid = [[TerrainType.GRASS for _ in range(GRID_SIZE)] for _ in range(GRID_SIZE)]
@@ -1602,24 +1600,6 @@ class MazeRunner:
             restart_text = "Press R to restart"
             restart_surf = self.body_font.render(restart_text, True, TEXT_GRAY)
             self.screen.blit(restart_surf, (card_x + (winner_width - restart_surf.get_width()) // 2, card_y + 150))
-
-        # Draw "Return to Menu" button at the bottom of the info panel
-        try:
-            panel_x = GRID_SIZE * CELL_SIZE + 30
-            btn_w = INFO_PANEL_WIDTH - 40
-            btn_h = 40
-            btn_x = panel_x + 20
-            btn_y = WINDOW_HEIGHT - btn_h - 18
-            # store rect for click handling
-            self.menu_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
-            # Prepare button label
-            btn_text = self.body_font.render("Return to Menu", True, TEXT_WHITE)
-            # Draw button
-            self.draw_rounded_rect(self.screen, (btn_x, btn_y, btn_w, btn_h), (60, 63, 80), 10, 1, LIGHT_BG)
-
-            self.screen.blit(btn_text, (btn_x + (btn_w - btn_text.get_width()) // 2, btn_y + (btn_h - btn_text.get_height()) // 2))
-        except Exception:
-            pass
     
     def run(self):
         """Main game loop"""
@@ -1647,13 +1627,7 @@ class MazeRunner:
                     if event.button == 1:  # Left mouse button
                         mouse_x, mouse_y = event.pos
                         # If the return-to-menu button was clicked, exit to menu
-                        try:
-                            if self.menu_button_rect.collidepoint((mouse_x, mouse_y)):
-                                self.return_to_menu = True
-                                running = False
-                                break
-                        except Exception:
-                            pass
+                        # Return-to-menu button removed; clicks here will be handled as grid clicks below.
 
                         # Check if click is within the grid area
                         grid_start_x = 10
