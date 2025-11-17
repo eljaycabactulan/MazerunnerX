@@ -83,24 +83,24 @@ class HomeScreen:
                                   base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.DANGER,
                                   toggle=True)
 
-        # Mode menu buttons
-        self.explore_button = Button(image=self.mode_img, pos=(cx, 250),
+        # Mode menu buttons (increased spacing between buttons)
+        self.explore_button = Button(image=self.mode_img, pos=(cx, 240),
                                      text_input="EXPLORE", font=get_font(44),
                                      base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                      toggle=True)
-        self.dynamic_button = Button(image=self.mode_img, pos=(cx, 340),
+        self.dynamic_button = Button(image=self.mode_img, pos=(cx, 360),
                                      text_input="DYNAMIC", font=get_font(44),
                                      base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                      toggle=True)
-        self.multi_goal_button = Button(image=self.mode_img, pos=(cx, 430),
+        self.multi_goal_button = Button(image=self.mode_img, pos=(cx, 480),
                                         text_input="MULTI GOAL", font=get_font(44),
                                         base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                         toggle=True)
-        self.ai_duel_button = Button(image=self.mode_img, pos=(cx, 520),
+        self.ai_duel_button = Button(image=self.mode_img, pos=(cx, 600),
                                      text_input="VS AI", font=get_font(44),
                                      base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                      toggle=True)
-        self.back_button = Button(image=self.back_img, pos=(cx, 620),
+        self.back_button = Button(image=self.back_img, pos=(cx, 720),
                                   text_input="BACK", font=get_font(34),
                                   base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.TEXT_GRAY,
                                   toggle=True)
