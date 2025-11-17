@@ -209,6 +209,10 @@ class MazeRunner:
         self.stuck_check_timer = 0
         self.last_player_positions = deque(maxlen=10)
         
+        # Restart/loading state
+        self.restarting = False
+        self.restart_start_time = None
+        
         # Initialize maze
         self.init_maze()
         
@@ -1601,6 +1605,48 @@ class MazeRunner:
             restart_surf = self.body_font.render(restart_text, True, TEXT_GRAY)
             self.screen.blit(restart_surf, (card_x + (winner_width - restart_surf.get_width()) // 2, card_y + 150))
     
+    def draw_loading_screen(self):
+        """Draw loading screen when restarting"""
+        if not self.restarting:
+            return
+        
+        # Semi-transparent overlay
+        overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 220))
+        self.screen.blit(overlay, (0, 0))
+        
+        # Loading card
+        loading_width = 500
+        loading_height = 200
+        card_x = (WINDOW_WIDTH - loading_width) // 2
+        card_y = (WINDOW_HEIGHT - loading_height) // 2
+        
+        self.draw_rounded_rect(self.screen, (card_x, card_y, loading_width, loading_height), 
+                              CARD_BG, 16, 3, ACCENT)
+        
+        # Loading text with pulsing animation
+        pulse = self.anim_manager.pulse(0.7, 1.0)
+        loading_text = "Restarting Game..."
+        loading_surf = self.title_font.render(loading_text, True, ACCENT_LIGHT)
+        loading_rect = loading_surf.get_rect(center=(WINDOW_WIDTH // 2, card_y + 70))
+        
+        # Add simple shadow/glow effect
+        shadow_surf = self.title_font.render(loading_text, True, (0, 0, 0, 100))
+        shadow_rect = shadow_surf.get_rect(center=(WINDOW_WIDTH // 2 + 2, card_y + 72))
+        # Draw shadow with alpha
+        shadow_overlay = pygame.Surface((shadow_surf.get_width(), shadow_surf.get_height()), pygame.SRCALPHA)
+        shadow_overlay.fill((0, 0, 0, 100))
+        shadow_overlay.blit(shadow_surf, (0, 0))
+        self.screen.blit(shadow_overlay, shadow_rect)
+        
+        self.screen.blit(loading_surf, loading_rect)
+        
+        # Animated loading dots
+        dots_text = "Loading" + "." * (int(self.anim_manager.time * 2) % 4)
+        dots_surf = self.body_font.render(dots_text, True, TEXT_GRAY)
+        dots_rect = dots_surf.get_rect(center=(WINDOW_WIDTH // 2, card_y + 130))
+        self.screen.blit(dots_surf, dots_rect)
+    
     def run(self):
         """Main game loop"""
         running = True
@@ -1705,7 +1751,9 @@ class MazeRunner:
                         if self.show_ai_path or self.mode == GameMode.AI_DUEL:
                             self.compute_ai_path()
                     elif event.key == pygame.K_r:
-                        self.__init__()
+                        # Start restart process with loading screen
+                        self.restarting = True
+                        self.restart_start_time = time.time()
                     elif event.key == pygame.K_f:
                         # Toggle fog of war
                         self.fog_of_war = not self.fog_of_war
@@ -1769,6 +1817,31 @@ class MazeRunner:
                     self.game_over_reason = "Player is stuck"
                 self.stuck_check_timer = 0
             
+            # Handle restart with loading screen
+            if self.restarting:
+                # Show loading screen for at least 1 second
+                if self.restart_start_time is not None:
+                    elapsed = time.time() - self.restart_start_time
+                    if elapsed >= 1.0:  # 1 second delay
+                        # Actually restart the game - preserve current mode
+                        selected_mode = self.mode.value
+                        # Reset all game state by reinitializing
+                        self.__init__(selected_mode)
+                        # Continue the loop with the restarted game
+                        continue
+                # Draw loading screen (will be drawn on top of everything)
+                # Skip game updates while loading, but still update animations
+                if getattr(self, 'background', None):
+                    try:
+                        self.screen.blit(self.background, (0, 0))
+                    except Exception:
+                        self.screen.fill(DARK_BG)
+                else:
+                    self.screen.fill(DARK_BG)
+                self.draw_loading_screen()
+                pygame.display.flip()
+                continue  # Skip rest of loop while loading
+            
             # Draw everything (background or fallback fill)
             if getattr(self, 'background', None):
                 try:
@@ -1779,6 +1852,10 @@ class MazeRunner:
                 self.screen.fill(DARK_BG)
             self.draw_grid()
             self.draw_info_panel()
+            
+            # Draw loading screen on top of everything if restarting
+            self.draw_loading_screen()
+            
             pygame.display.flip()
         
         # If returning to the menu, keep the display active; otherwise quit pygame
