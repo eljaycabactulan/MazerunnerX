@@ -10,6 +10,8 @@ from collections import deque
 from enum import Enum
 from typing import List, Tuple, Set, Optional, Dict
 
+skip_main_menu = False
+
 # Initialize Pygame
 pygame.init()
 
@@ -1102,12 +1104,30 @@ class MazeRunner:
                 # Draw AI path with animation
                 if self.show_ai_path and pos in self.ai_path:
                     idx = self.ai_path.index(pos)
-                    alpha = 150 + int(105 * self.anim_manager.pulse())
-                    path_circle = pygame.Surface((CELL_SIZE-8, CELL_SIZE-8), pygame.SRCALPHA)
-                    pygame.draw.circle(path_circle, (*TERRAIN_COLORS["PATH"], alpha), 
-                                     (path_circle.get_width()//2, path_circle.get_height()//2), 
-                                     path_circle.get_width()//2)
-                    self.screen.blit(path_circle, (x+4, y+4))
+                    alpha = 140 + int(80 * self.anim_manager.pulse())
+                    circle_surf = pygame.Surface((CELL_SIZE-6, CELL_SIZE-6), pygame.SRCALPHA)
+                    center = (circle_surf.get_width()//2, circle_surf.get_height()//2)
+                    radius = circle_surf.get_width()//2
+                    
+                    # Soft outer glow
+                    glow_color = (255, 220, 120, max(0, min(255, alpha - 40)))
+                    pygame.draw.circle(circle_surf, glow_color, center, radius, width=4)
+                    
+                    # Inner solid fill
+                    fill_color = (255, 235, 150, alpha)
+                    pygame.draw.circle(circle_surf, fill_color, center, radius-3)
+                    
+                    # Sparkling overlay for more glow effect
+                    sparkle = pygame.Surface((CELL_SIZE-16, CELL_SIZE-16), pygame.SRCALPHA)
+                    sparkle_center = (sparkle.get_width()//2, sparkle.get_height()//2)
+                    sparkle_radius = sparkle.get_width()//2
+                    pygame.draw.circle(sparkle, (255, 255, 200, int(alpha*0.8)), sparkle_center, sparkle_radius)
+                    pygame.draw.circle(sparkle, (255, 255, 255, int(alpha*0.4)), sparkle_center, sparkle_radius//2)
+                    
+                    circle_surf.blit(sparkle, ((circle_surf.get_width()-sparkle.get_width())//2,
+                                               (circle_surf.get_height()-sparkle.get_height())//2),
+                                     special_flags=pygame.BLEND_ADD)
+                    self.screen.blit(circle_surf, (x+3, y+3))
                 
                 # Cell border
                 pygame.draw.rect(self.screen, LIGHT_BG, (x, y, CELL_SIZE, CELL_SIZE), 1)
@@ -1523,10 +1543,36 @@ class MazeRunner:
         if self.mode == GameMode.AI_DUEL or self.show_ai_path:
             num_ai_stats = 4 + (2 if self.mode == GameMode.AI_DUEL else 0)
             ai_height = 30 + num_ai_stats * 18
-            self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, ai_height), 
-                                  LIGHT_BG, 6)
-            ai_title = self.tiny_font.render("AI STATS", True, TEXT_GRAY)
-            self.screen.blit(ai_title, (panel_x+12, y_offset+8))
+            
+            # Highlight when in AI Duel mode
+            if self.mode == GameMode.AI_DUEL:
+                ai_card_bg = (50, 55, 80)
+                border_width = 3
+                border_color = ACCENT
+                title_color = ACCENT_LIGHT
+                underline_color = ACCENT
+            else:
+                ai_card_bg = LIGHT_BG
+                border_width = 0
+                border_color = None
+                title_color = TEXT_GRAY
+                underline_color = None
+            
+            self.draw_rounded_rect(
+                self.screen,
+                (panel_x, y_offset, INFO_PANEL_WIDTH-20, ai_height),
+                ai_card_bg,
+                8,
+                border_width,
+                border_color
+            )
+            
+            ai_title_font = self.small_font if self.mode == GameMode.AI_DUEL else self.tiny_font
+            ai_title = ai_title_font.render("AI STATS", True, title_color)
+            self.screen.blit(ai_title, (panel_x+12, y_offset+10 if self.mode == GameMode.AI_DUEL else y_offset+8))
+            if underline_color:
+                pygame.draw.rect(self.screen, underline_color,
+                                 (panel_x+12, y_offset+28, INFO_PANEL_WIDTH-44, 2), border_radius=1)
             
             if self.pathfinding_result:
                 ai_stats = [
@@ -1542,8 +1588,11 @@ class MazeRunner:
                 ai_stats = ["No path computed"]
             
             for i, stat in enumerate(ai_stats):
-                surf = self.tiny_font.render(stat, True, TEXT_WHITE)
-                self.screen.blit(surf, (panel_x+12, y_offset+28 + i*18))
+                font = self.body_font if self.mode == GameMode.AI_DUEL else self.tiny_font
+                surf = font.render(stat, True, TEXT_WHITE)
+                offset_y = y_offset + (34 if self.mode == GameMode.AI_DUEL else 28)
+                line_spacing = 20 if self.mode == GameMode.AI_DUEL else 18
+                self.screen.blit(surf, (panel_x+12, offset_y + i*line_spacing))
             
             y_offset += ai_height + spacing
         
@@ -1582,7 +1631,6 @@ class MazeRunner:
             "P - Music",
             "D - Debug View",
             "A - Algorithm",
-            "M - Mode",
             "R - Reset",
             "H - Hint",
             "F - Fog of War",
@@ -1649,7 +1697,7 @@ class MazeRunner:
                 reason_surf = self.body_font.render(self.game_over_reason, True, TEXT_GRAY)
                 self.screen.blit(reason_surf, (card_x + (winner_width - reason_surf.get_width()) // 2, card_y + 100))
             
-            restart_text = "Press R to restart"
+            restart_text = "Press R to return to menu"
             restart_surf = self.body_font.render(restart_text, True, TEXT_GRAY)
             self.screen.blit(restart_surf, (card_x + (winner_width - restart_surf.get_width()) // 2, card_y + 150))
     
@@ -1861,17 +1909,6 @@ class MazeRunner:
                             self.show_ai_path = True
                             self.ai_path = result.path
                             self.pathfinding_result = result
-                    elif event.key == pygame.K_m:
-                        # Cycle through modes
-                        modes = list(GameMode)
-                        current_idx = modes.index(self.mode)
-                        self.mode = modes[(current_idx + 1) % len(modes)]
-                        if self.mode == GameMode.AI_DUEL:
-                            self.compute_ai_path()
-                            # Start countdown when switching to AI Duel mode
-                            self.start_countdown()
-                        elif self.mode == GameMode.MULTI_GOAL:
-                            self.init_maze()  # Regenerate with proper checkpoints
                     elif event.key == pygame.K_a:
                         # Cycle through algorithms
                         algorithms = list(Algorithm)
@@ -1880,9 +1917,12 @@ class MazeRunner:
                         if self.show_ai_path or self.mode == GameMode.AI_DUEL:
                             self.compute_ai_path()
                     elif event.key == pygame.K_r:
-                        # Start restart process with loading screen
+                        # Start restart process with loading screen, then return to home screen
                         self.restarting = True
                         self.restart_start_time = time.time()
+                        self.return_to_menu = True
+                        global skip_main_menu
+                        skip_main_menu = True
                     elif event.key == pygame.K_f:
                         # Toggle fog of war
                         self.fog_of_war = not self.fog_of_war
@@ -1953,11 +1993,9 @@ class MazeRunner:
                 if self.restart_start_time is not None:
                     elapsed = time.time() - self.restart_start_time
                     if elapsed >= 1.0:  # 1 second delay
-                        # Actually restart the game - preserve current mode
-                        selected_mode = self.mode.value
-                        # Reset all game state by reinitializing
-                        self.__init__(selected_mode)
-                        # Continue the loop with the restarted game
+                        # Exit to home screen by ending the run loop
+                        running = False
+                        # Skip drawing for this frame; loop will exit
                         continue
                 # Draw loading screen (will be drawn on top of everything)
                 # Skip game updates while loading, but still update animations
@@ -2005,7 +2043,10 @@ if __name__ == "__main__":
     while True:
         selected_mode = None
         while selected_mode is None:
-            menu.main_menu(screen)
+            if skip_main_menu:
+                skip_main_menu = False
+            else:
+                menu.main_menu(screen)
             result = menu.mode_menu(screen)
             if result == "back":
                 continue
