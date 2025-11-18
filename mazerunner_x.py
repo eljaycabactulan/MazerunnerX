@@ -213,15 +213,29 @@ class MazeRunner:
         self.restarting = False
         self.restart_start_time = None
         
+        # Countdown system for AI Duel Mode
+        self.countdown_active = False
+        self.countdown_start_time = None
+        self.countdown_duration = 4.0  # Total countdown: 3, 2, 1, Go (1 second each)
+        self.countdown_phase = None  # Will be 3, 2, 1, or "Go"
+        
         # Initialize maze
         self.init_maze()
         
         # Compute initial AI path if needed
         if self.mode == GameMode.AI_DUEL:
             self.compute_ai_path()
+            # Start countdown when AI Duel mode begins
+            self.start_countdown()
     
     def _init_fonts(self):
         """Initialize font system with fallbacks"""
+        font_path = os.path.join('assets', 'font.ttf')
+        self.countdown_font_path_original = font_path if os.path.exists(font_path) else None
+        # Use alternate system font for countdown to ensure all digits render
+        self.countdown_font_name = "freesansbold"
+        self.countdown_font_path = None  # Explicitly force alternate font usage
+        self._countdown_font_cache = {}
         try:
             self.title_font = pygame.font.Font(None, 36)
             self.heading_font = pygame.font.Font(None, 24)
@@ -623,9 +637,39 @@ class MazeRunner:
         result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
         return len(result.path) == 0
     
+    def start_countdown(self):
+        """Begin (or restart) the AI Duel countdown fresh."""
+        self.countdown_active = True
+        self.countdown_phase = 3
+        self.countdown_start_time = None  # Will be set on first update frame
+
+    def _get_countdown_font(self, size: int) -> pygame.font.Font:
+        """Retrieve cached countdown fonts to avoid reloading every frame."""
+        if not hasattr(self, '_countdown_font_cache'):
+            self._countdown_font_cache = {}
+        cache_key = (size, getattr(self, 'countdown_font_name', None), getattr(self, 'countdown_font_path', None))
+        if cache_key not in self._countdown_font_cache:
+            try:
+                if getattr(self, 'countdown_font_name', None):
+                    font = pygame.font.SysFont(self.countdown_font_name, size)
+                elif getattr(self, 'countdown_font_path', None):
+                    font = pygame.font.Font(self.countdown_font_path, size)
+                elif getattr(self, 'countdown_font_path_original', None):
+                    font = pygame.font.Font(self.countdown_font_path_original, size)
+                else:
+                    font = pygame.font.Font(None, size)
+            except Exception:
+                font = pygame.font.Font(None, size)
+            self._countdown_font_cache[cache_key] = font
+        return self._countdown_font_cache[cache_key]
+
     def move_player(self, dx: int, dy: int):
         """Move player if valid"""
         if self.game_over:
+            return
+        
+        # Prevent movement during countdown in AI Duel mode
+        if self.mode == GameMode.AI_DUEL and self.countdown_active:
             return
         
         new_x = self.player_pos[0] + dx
@@ -676,6 +720,10 @@ class MazeRunner:
     def move_ai(self):
         """Move AI one step along computed path"""
         if self.game_over or not self.current_ai_path or len(self.current_ai_path) <= 1:
+            return
+        
+        # Prevent AI movement during countdown in AI Duel mode
+        if self.mode == GameMode.AI_DUEL and self.countdown_active:
             return
         
         next_pos = self.current_ai_path[1]
@@ -1605,6 +1653,81 @@ class MazeRunner:
             restart_surf = self.body_font.render(restart_text, True, TEXT_GRAY)
             self.screen.blit(restart_surf, (card_x + (winner_width - restart_surf.get_width()) // 2, card_y + 150))
     
+    def update_countdown(self, current_time: float):
+        """Update countdown state for AI Duel Mode"""
+        if not self.countdown_active:
+            return
+        if self.countdown_start_time is None:
+            # Delay countdown start until the game loop is actively rendering
+            self.countdown_start_time = current_time
+        
+        elapsed = current_time - self.countdown_start_time
+        
+        if elapsed >= self.countdown_duration:
+            # Countdown finished
+            self.countdown_active = False
+            self.countdown_phase = None
+            self.countdown_start_time = None
+        elif elapsed >= 3.0:
+            self.countdown_phase = "Go"
+        elif elapsed >= 2.0:
+            self.countdown_phase = 1
+        elif elapsed >= 1.0:
+            self.countdown_phase = 2
+        else:
+            self.countdown_phase = 3
+    
+    def draw_countdown(self):
+        """Draw countdown overlay for AI Duel Mode"""
+        if not self.countdown_active or self.countdown_phase is None:
+            return
+        
+        # Semi-transparent overlay
+        overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        self.screen.blit(overlay, (0, 0))
+        
+        # Determine text and color based on phase
+        if self.countdown_phase == "Go":
+            text = "GO!"
+            color = SUCCESS
+            # Larger size for "Go"
+            font_size = 140
+        else:
+            text = str(self.countdown_phase)
+            color = WARNING
+            font_size = 120
+        
+        # Create font with appropriate size
+        countdown_font = self._get_countdown_font(font_size)
+        
+        # Add pulsing effect
+        pulse = self.anim_manager.pulse(0.9, 1.1)
+        
+        # Render text with shadow for better visibility
+        text_surf = countdown_font.render(text, True, color)
+        shadow_surf = countdown_font.render(text, True, (0, 0, 0, 200))
+        
+        # Apply pulse scaling
+        if pulse != 1.0:
+            text_surf = pygame.transform.smoothscale(text_surf, 
+                                                     (int(text_surf.get_width() * pulse), 
+                                                      int(text_surf.get_height() * pulse)))
+            shadow_surf = pygame.transform.smoothscale(shadow_surf, 
+                                                       (int(shadow_surf.get_width() * pulse), 
+                                                        int(shadow_surf.get_height() * pulse)))
+        
+        # Center the text
+        text_rect = text_surf.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2))
+        shadow_rect = shadow_surf.get_rect(center=(WINDOW_WIDTH // 2 + 4, WINDOW_HEIGHT // 2 + 4))
+        
+        # Draw shadow first, then text
+        shadow_overlay = pygame.Surface((shadow_surf.get_width(), shadow_surf.get_height()), pygame.SRCALPHA)
+        shadow_overlay.fill((0, 0, 0, 200))
+        shadow_overlay.blit(shadow_surf, (0, 0))
+        self.screen.blit(shadow_overlay, shadow_rect)
+        self.screen.blit(text_surf, text_rect)
+    
     def draw_loading_screen(self):
         """Draw loading screen when restarting"""
         if not self.restarting:
@@ -1662,6 +1785,10 @@ class MazeRunner:
             
             # Update animations
             self.anim_manager.update(dt)
+            
+            # Update countdown for AI Duel Mode
+            if self.mode == GameMode.AI_DUEL:
+                self.update_countdown(current_time)
             
             # Handle events
             for event in pygame.event.get():
@@ -1741,6 +1868,8 @@ class MazeRunner:
                         self.mode = modes[(current_idx + 1) % len(modes)]
                         if self.mode == GameMode.AI_DUEL:
                             self.compute_ai_path()
+                            # Start countdown when switching to AI Duel mode
+                            self.start_countdown()
                         elif self.mode == GameMode.MULTI_GOAL:
                             self.init_maze()  # Regenerate with proper checkpoints
                     elif event.key == pygame.K_a:
@@ -1794,7 +1923,8 @@ class MazeRunner:
                             self.game_over_reason = "Blocked by obstacles - No path to goal"
             
             # AI movement (in duel mode) - faster movement
-            if self.mode == GameMode.AI_DUEL and not self.game_over:
+            # Only move if countdown is not active
+            if self.mode == GameMode.AI_DUEL and not self.game_over and not self.countdown_active:
                 ai_move_timer += 1
                 if ai_move_timer >= 15:  # Faster: every 15 frames instead of 30
                     self.move_ai()
@@ -1852,6 +1982,10 @@ class MazeRunner:
                 self.screen.fill(DARK_BG)
             self.draw_grid()
             self.draw_info_panel()
+            
+            # Draw countdown overlay on top of everything (for AI Duel mode)
+            if self.mode == GameMode.AI_DUEL:
+                self.draw_countdown()
             
             # Draw loading screen on top of everything if restarting
             self.draw_loading_screen()
