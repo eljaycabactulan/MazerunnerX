@@ -17,8 +17,16 @@ def get_font(size):  # Returns Press-Start-2P in the desired size with fallback
 
 class HomeScreen:
     def __init__(self, screen):
-        self.screen = screen
         self.w, self.h = screen.get_size()
+        self.base_width = self.w
+        self.base_height = self.h
+        self.display_surface = screen
+        self.render_surface = pygame.Surface((self.w, self.h)).convert_alpha()
+        self.screen = self.render_surface
+        self.fullscreen = getattr(mazerunner_x, "current_fullscreen", False)
+        default_windowed = getattr(mazerunner_x, "current_window_size", (self.base_width, self.base_height))
+        self.windowed_size = (max(self.base_width, default_windowed[0]),
+                              max(self.base_height, default_windowed[1]))
 
         # Music settings
         # Accept several candidate filenames or any audio file placed in `assets/music/`
@@ -105,6 +113,70 @@ class HomeScreen:
                                   text_input="BACK", font=get_font(34),
                                   base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.TEXT_GRAY,
                                   toggle=True)
+
+        # AI duel variant buttons
+        self.duel_normal_button = Button(image=self.mode_img, pos=(cx, 360),
+                                         text_input="NORMAL DUEL", font=get_font(40),
+                                         base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
+                                         toggle=True)
+        self.duel_blind_button = Button(image=self.mode_img, pos=(cx, 480),
+                                        text_input="BLIND DUEL", font=get_font(40),
+                                        base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
+                                        toggle=True)
+        self.duel_back_button = Button(image=self.back_img, pos=(cx, 620),
+                                       text_input="BACK", font=get_font(34),
+                                       base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.TEXT_GRAY,
+                                       toggle=True)
+
+    def _sync_display_surface(self):
+        current = pygame.display.get_surface()
+        if current is not None:
+            self.display_surface = current
+        self.fullscreen = getattr(mazerunner_x, "current_fullscreen", self.fullscreen)
+        current_size = getattr(mazerunner_x, "current_window_size", self.windowed_size)
+        self.windowed_size = (max(self.base_width, current_size[0]),
+                              max(self.base_height, current_size[1]))
+
+    def _scale_factors(self):
+        out_w, out_h = self.display_surface.get_size()
+        return out_w / self.base_width, out_h / self.base_height
+
+    def _normalized_mouse_pos(self):
+        scale_x, scale_y = self._scale_factors()
+        mx, my = pygame.mouse.get_pos()
+        base_x = mx / scale_x if scale_x else mx
+        base_y = my / scale_y if scale_y else my
+        return (int(base_x), int(base_y))
+
+    def _present_frame(self):
+        scaled = pygame.transform.smoothscale(self.render_surface, self.display_surface.get_size())
+        self.display_surface.blit(scaled, (0, 0))
+        pygame.display.flip()
+
+    def _handle_window_resize(self, width, height):
+        min_w, min_h = self.base_width, self.base_height
+        width = max(min_w, width)
+        height = max(min_h, height)
+        if not self.fullscreen:
+            self.windowed_size = (width, height)
+            mazerunner_x.current_window_size = self.windowed_size
+        self.display_surface = pygame.display.set_mode((width, height), pygame.RESIZABLE)
+
+    def _toggle_fullscreen(self):
+        if self.fullscreen:
+            width, height = self.windowed_size
+            width = max(self.base_width, width)
+            height = max(self.base_height, height)
+            self.display_surface = pygame.display.set_mode((width, height), pygame.RESIZABLE)
+            self.fullscreen = False
+            mazerunner_x.current_window_size = (width, height)
+        else:
+            self.windowed_size = self.display_surface.get_size()
+            mazerunner_x.current_window_size = (max(self.base_width, self.windowed_size[0]),
+                                                max(self.base_height, self.windowed_size[1]))
+            self.display_surface = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            self.fullscreen = True
+        mazerunner_x.current_fullscreen = self.fullscreen
 
     def _create_gradients(self):
         """Create simple gradient backgrounds - ultra fast version"""
@@ -712,6 +784,8 @@ class HomeScreen:
     def main_menu(self, screen):
         print("Entering main_menu...")
         pygame.display.set_caption("Maze")
+        self._sync_display_surface()
+        screen = self.render_surface
 
         while True:
             # Background + animated overlays
@@ -730,7 +804,7 @@ class HomeScreen:
             band.fill((*mazerunner_x.LIGHT_BG, 18))
             screen.blit(band, (0, 0))
 
-            menu_mouse_pos = pygame.mouse.get_pos()
+            menu_mouse_pos = self._normalized_mouse_pos()
 
             # Animated pulsing title
             ticks = pygame.time.get_ticks() / 1000.0
@@ -760,6 +834,12 @@ class HomeScreen:
                 if event.type == pygame.QUIT:
                     pygame.quit()
                     sys.exit()
+                if event.type == pygame.VIDEORESIZE:
+                    self._handle_window_resize(event.w, event.h)
+                    continue
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                    self._toggle_fullscreen()
+                    continue
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if self.play_button.checkForInput(menu_mouse_pos):
                         return  # Exit menu to start game
@@ -767,11 +847,12 @@ class HomeScreen:
                         pygame.quit()
                         sys.exit()
 
-            pygame.display.update()
+            self._present_frame()
 
     def mode_menu(self, screen):
         pygame.display.set_caption("Modes")
-
+        self._sync_display_surface()
+        screen = self.render_surface
         while True:
             # Background + animated overlays
             try:
@@ -783,7 +864,7 @@ class HomeScreen:
                 except Exception:
                     screen.fill((0, 0, 0))
 
-            menu_mouse_pos = pygame.mouse.get_pos()
+            menu_mouse_pos = self._normalized_mouse_pos()
 
             # Title with smaller pulse
             ticks = pygame.time.get_ticks() / 1000.0
@@ -811,6 +892,12 @@ class HomeScreen:
                 if event.type == pygame.QUIT:
                     pygame.quit()
                     sys.exit()
+                if event.type == pygame.VIDEORESIZE:
+                    self._handle_window_resize(event.w, event.h)
+                    continue
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                    self._toggle_fullscreen()
+                    continue
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if self.back_button.checkForInput(menu_mouse_pos):
                         return "back"
@@ -825,7 +912,75 @@ class HomeScreen:
                         self.set_active_mode('multi_goal')
                         return "multi_goal"
                     if self.ai_duel_button.checkForInput(menu_mouse_pos):
-                        self.set_active_mode('ai_duel')
-                        return "ai_duel"
+                        variant = self.ai_duel_menu(screen)
+                        if variant in ("normal", "blind"):
+                            self.set_active_mode('ai_duel')
+                            return f"ai_duel_{variant}"
 
-            pygame.display.update()
+            self._present_frame()
+
+    def ai_duel_menu(self, screen):
+        """Display submenu for AI Duel variants."""
+        pygame.display.set_caption("AI Duel Variants")
+        self._sync_display_surface()
+        screen = self.render_surface
+        while True:
+            try:
+                self._draw_animated_background(screen)
+            except Exception:
+                try:
+                    screen.fill(mazerunner_x.DARK_BG)
+                    screen.blit(self.mode_gradient, (0, 0))
+                except Exception:
+                    screen.fill((0, 0, 0))
+
+            menu_mouse_pos = self._normalized_mouse_pos()
+
+            ticks = pygame.time.get_ticks() / 1000.0
+            pulse = 1.0 + 0.02 * math.sin(ticks * 2.7)
+            title_font = get_font(int(62 * pulse))
+            subtitle_font = get_font(28)
+
+            title_text = title_font.render("AI DUEL", True, mazerunner_x.ACCENT_LIGHT)
+            title_rect = title_text.get_rect(center=(screen.get_width() // 2, 120))
+            shadow = title_font.render("AI DUEL", True, (0, 0, 0, 150))
+            screen.blit(shadow, (title_rect.x + 4, title_rect.y + 4))
+            screen.blit(title_text, title_rect)
+
+            subtitle = subtitle_font.render("Choose your duel style", True, mazerunner_x.TEXT_WHITE)
+            subtitle_rect = subtitle.get_rect(center=(screen.get_width() // 2, 190))
+            screen.blit(subtitle, subtitle_rect)
+
+            desc_font = get_font(24)
+            normal_desc = desc_font.render("Normal: classic race against the AI.", True, mazerunner_x.TEXT_GRAY)
+            blind_desc = desc_font.render("Blind: limited vision for an intense duel.", True, mazerunner_x.TEXT_GRAY)
+            screen.blit(normal_desc, normal_desc.get_rect(center=(screen.get_width() // 2, 245)))
+            screen.blit(blind_desc, blind_desc.get_rect(center=(screen.get_width() // 2, 285)))
+
+            for button in [self.duel_normal_button, self.duel_blind_button, self.duel_back_button]:
+                try:
+                    self._draw_button_overlay(screen, button.rect)
+                except Exception:
+                    pass
+                button.changeColor(menu_mouse_pos)
+                button.update(screen)
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+                if event.type == pygame.VIDEORESIZE:
+                    self._handle_window_resize(event.w, event.h)
+                    continue
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                    self._toggle_fullscreen()
+                    continue
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    if self.duel_back_button.checkForInput(menu_mouse_pos):
+                        return "back"
+                    if self.duel_normal_button.checkForInput(menu_mouse_pos):
+                        return "normal"
+                    if self.duel_blind_button.checkForInput(menu_mouse_pos):
+                        return "blind"
+
+            self._present_frame()
