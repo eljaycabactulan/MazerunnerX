@@ -1,5 +1,6 @@
 import pygame
 import os
+import sys
 import heapq
 import random
 import time
@@ -23,7 +24,11 @@ WINDOW_WIDTH = 1200
 WINDOW_HEIGHT = 800
 GRID_SIZE = 20
 CELL_SIZE = 35
-INFO_PANEL_WIDTH = 380
+GRID_TOP_PADDING = 20  # Padding above the game board
+GRID_LEFT_PADDING = 10  # Padding to the left of the game board
+SIDEBAR_SPACING = 30  # Space between grid and sidebar
+SIDEBAR_RIGHT_PADDING = 20  # Padding to the right of the sidebar
+INFO_PANEL_WIDTH = WINDOW_WIDTH - (GRID_SIZE * CELL_SIZE + GRID_LEFT_PADDING + SIDEBAR_SPACING + SIDEBAR_RIGHT_PADDING)  # Dynamic width to fill remaining space
 
 # Enhanced Color Palette
 DARK_BG = (15, 15, 25)
@@ -39,6 +44,81 @@ INFO = (59, 130, 246)
 TEXT_WHITE = (241, 245, 249)
 TEXT_GRAY = (148, 163, 184)
 TEXT_DARK = (100, 116, 139)
+
+# ============================================================================
+# GLOBAL LOADERS
+# ============================================================================
+
+_loading_font_cache: Dict[int, pygame.font.Font] = {}
+
+
+def _get_loading_font(size: int) -> pygame.font.Font:
+    """Retrieve cached font for loading overlay."""
+    if size not in _loading_font_cache:
+        try:
+            font_path = os.path.join('assets', 'font.ttf')
+            _loading_font_cache[size] = pygame.font.Font(font_path, size)
+        except Exception:
+            _loading_font_cache[size] = pygame.font.SysFont("freesansbold", size)
+    return _loading_font_cache[size]
+
+
+def render_loading_overlay(screen: pygame.Surface, anim_time: float, label_text: str = "MazeRunner X"):
+    """Draw dotted circle loader with MazeRunner branding."""
+    screen.fill((0, 0, 0))
+    center_x = screen.get_width() // 2
+    center_y = screen.get_height() // 2
+    dot_count = 12
+    radius = int(min(screen.get_width(), screen.get_height()) * 0.18)
+    base_size = max(8, radius // 7)
+    time_offset = anim_time * 4.0
+    palette = [
+        ACCENT,
+        ACCENT_LIGHT,
+        ACCENT_DARK,
+        INFO,
+        WARNING,
+        (80, 90, 140)
+    ]
+
+    for i in range(dot_count):
+        angle = (2 * math.pi / dot_count) * i + time_offset
+        x = center_x + math.cos(angle) * radius
+        y = center_y + math.sin(angle) * radius
+        intensity = (math.sin(angle + time_offset) + 1) / 2
+        size = base_size + int(base_size * 0.6 * intensity)
+        color = palette[i % len(palette)]
+        alpha = int(140 + 115 * intensity)
+
+        dot_surface = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
+        pygame.draw.circle(dot_surface, (*color, alpha), (size, size), size)
+        pygame.draw.circle(dot_surface, (255, 255, 255, int(alpha * 0.4)), (size, size), max(2, size // 2))
+        screen.blit(dot_surface, (x - size, y - size), special_flags=pygame.BLEND_PREMULTIPLIED)
+
+    label_font = _get_loading_font(44)
+    label = label_font.render(label_text, True, ACCENT_LIGHT)
+    label_rect = label.get_rect(center=(center_x, center_y + radius + 70))
+    screen.blit(label, label_rect)
+
+
+def play_loading_transition(screen: pygame.Surface, duration: float = 1.0, label_text: str = "MazeRunner X"):
+    """Block execution briefly while showing animated loader."""
+    clock = pygame.time.Clock()
+    anim_time = 0.0
+    end_time = time.time() + max(0.2, duration)
+
+    while time.time() < end_time:
+        dt = clock.tick(60) / 1000.0
+        anim_time += dt
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+        render_loading_overlay(screen, anim_time, label_text)
+        pygame.display.flip()
+
+current_fullscreen = False
+current_window_size = (WINDOW_WIDTH, WINDOW_HEIGHT)
 
 # Terrain colors with better contrast
 TERRAIN_COLORS = {
@@ -121,19 +201,42 @@ class AnimationManager:
 
 
 class MazeRunner:
-    def __init__(self, selected_mode: str = "explore"):
-        self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+    def __init__(self, selected_mode: str = "explore", duel_variant: str = "normal"):
+        global current_fullscreen, current_window_size
+        desired_width, desired_height = current_window_size
+        desired_width = max(WINDOW_WIDTH, desired_width)
+        desired_height = max(WINDOW_HEIGHT, desired_height)
+        if current_fullscreen:
+            self.display_surface = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        else:
+            self.display_surface = pygame.display.set_mode((desired_width, desired_height), pygame.RESIZABLE)
+        self.screen = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT)).convert()
+        self.fullscreen = current_fullscreen
+        self.windowed_size = (desired_width, desired_height)
+        current_window_size = self.windowed_size
+        current_fullscreen = self.fullscreen
         pygame.display.set_caption("MazeRunner X - Intelligent Pathfinding")
         self.clock = pygame.time.Clock()
-        self.homescreen = homescreen.HomeScreen(self.screen)
-        if selected_mode == "explore":
+        self.homescreen = homescreen.HomeScreen(self.display_surface)
+        normalized_mode = selected_mode or "explore"
+        variant = duel_variant or "normal"
+        if isinstance(normalized_mode, str) and normalized_mode.startswith("ai_duel"):
+            if normalized_mode.endswith("_blind"):
+                variant = "blind"
+            elif normalized_mode.endswith("_normal"):
+                variant = "normal"
+            normalized_mode = "ai_duel"
+
+        if normalized_mode == "explore":
             self.mode = GameMode.EXPLORE
-        elif selected_mode == "dynamic":
+        elif normalized_mode == "dynamic":
             self.mode = GameMode.DYNAMIC
-        elif selected_mode == "multi_goal":
+        elif normalized_mode == "multi_goal":
             self.mode = GameMode.MULTI_GOAL
-        elif selected_mode == "ai_duel":
+        elif normalized_mode == "ai_duel":
             self.mode = GameMode.AI_DUEL
+        else:
+            self.mode = GameMode.EXPLORE
         
 
         # Initialize fonts
@@ -162,10 +265,12 @@ class MazeRunner:
         
         # Path tracking
         self.player_path = [tuple(self.player_pos)]
+        self.player_trail = [tuple(self.player_pos)]
         self.player_cost = 0
         self.player_direction = (0, 1)  # Track player direction for Pacman facing (dx, dy)
         self.ai_path = []
         self.ai_cost = 0
+        self.ai_trail = [tuple(self.ai_pos)]
         
         # AI visualization
         self.explored_nodes = set()
@@ -185,6 +290,7 @@ class MazeRunner:
         self.game_over = False
         self.winner = None
         self.game_over_reason = None
+        self.paused = False  # Pause state
         
         # Animation
         self.anim_manager = AnimationManager()
@@ -206,6 +312,17 @@ class MazeRunner:
         self.ai_agents = []  # Multiple AI agents for comparison
         self.algorithm_comparison = False
         self.comparison_results = {}  # algorithm -> PathfindingResult
+
+        # AI duel variants
+        if self.mode == GameMode.AI_DUEL:
+            self.duel_variant = "blind" if variant == "blind" else "normal"
+        else:
+            self.duel_variant = "normal"
+        self.blind_duel = self.mode == GameMode.AI_DUEL and self.duel_variant == "blind"
+        self.blind_visibility_radius = 1 if self.blind_duel else 3
+        self.trail_max_length = GRID_SIZE * GRID_SIZE
+        if self.blind_duel:
+            self.fog_of_war = True
         
         # Player stuck detection
         self.stuck_check_timer = 0
@@ -229,9 +346,67 @@ class MazeRunner:
             self.compute_ai_path()
             # Start countdown when AI Duel mode begins
             self.start_countdown()
+
+    def _window_scale(self):
+        disp_w, disp_h = self.display_surface.get_size()
+        return disp_w / WINDOW_WIDTH, disp_h / WINDOW_HEIGHT
+
+    def _normalize_point(self, pos: Tuple[int, int]) -> Tuple[float, float]:
+        scale_x, scale_y = self._window_scale()
+        return (pos[0] / scale_x, pos[1] / scale_y)
+
+    def _handle_window_resize(self, width: int, height: int):
+        global current_window_size
+        width = max(WINDOW_WIDTH, width)
+        height = max(WINDOW_HEIGHT, height)
+        if not self.fullscreen:
+            self.windowed_size = (width, height)
+            current_window_size = self.windowed_size
+        self.display_surface = pygame.display.set_mode((width, height), pygame.RESIZABLE)
+
+    def _toggle_fullscreen(self):
+        global current_fullscreen, current_window_size
+        if self.fullscreen:
+            width, height = self.windowed_size
+            width = max(WINDOW_WIDTH, width)
+            height = max(WINDOW_HEIGHT, height)
+            self.display_surface = pygame.display.set_mode((width, height), pygame.RESIZABLE)
+            self.fullscreen = False
+            current_window_size = (width, height)
+        else:
+            self.windowed_size = self.display_surface.get_size()
+            current_window_size = (max(WINDOW_WIDTH, self.windowed_size[0]),
+                                   max(WINDOW_HEIGHT, self.windowed_size[1]))
+            self.display_surface = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            self.fullscreen = True
+        current_fullscreen = self.fullscreen
+
+    def _present_frame(self):
+        target_size = self.display_surface.get_size()
+        if target_size == (WINDOW_WIDTH, WINDOW_HEIGHT):
+            self.display_surface.blit(self.screen, (0, 0))
+        else:
+            scaled = pygame.transform.smoothscale(self.screen, target_size)
+            self.display_surface.blit(scaled, (0, 0))
+        pygame.display.flip()
     
     def _init_fonts(self):
         """Initialize font system with fallbacks"""
+        def load_font_candidate(filename: str, size: int, fallback: Optional[str] = None):
+            if filename:
+                candidate = os.path.join('assets', 'fonts', filename)
+                if os.path.exists(candidate):
+                    try:
+                        return pygame.font.Font(candidate, size)
+                    except Exception:
+                        pass
+            if fallback:
+                try:
+                    return pygame.font.SysFont(fallback, size)
+                except Exception:
+                    pass
+            return pygame.font.Font(None, size)
+
         font_path = os.path.join('assets', 'font.ttf')
         self.countdown_font_path_original = font_path if os.path.exists(font_path) else None
         # Use alternate system font for countdown to ensure all digits render
@@ -250,6 +425,9 @@ class MazeRunner:
             self.body_font = pygame.font.Font(None, 18)
             self.small_font = pygame.font.Font(None, 14)
             self.tiny_font = pygame.font.Font(None, 12)
+
+        self.brand_font_large = load_font_candidate("Righteous-Regular.ttf", 60, "righteous")
+        self.brand_font_small = load_font_candidate("Righteous-Regular.ttf", 24, "righteous")
     
     def init_maze(self):
         """Initialize maze with intelligent terrain distribution"""
@@ -645,6 +823,14 @@ class MazeRunner:
         self.countdown_phase = 3
         self.countdown_start_time = None  # Will be set on first update frame
 
+    def _record_trail(self, trail_list, pos: Tuple[int, int]):
+        """Track movement history for glowing trail rendering."""
+        if not trail_list or trail_list[-1] != pos:
+            trail_list.append(pos)
+        max_length = getattr(self, "trail_max_length", GRID_SIZE * GRID_SIZE)
+        if len(trail_list) > max_length:
+            trail_list.pop(0)
+
     def _get_countdown_font(self, size: int) -> pygame.font.Font:
         """Retrieve cached countdown fonts to avoid reloading every frame."""
         if not hasattr(self, '_countdown_font_cache'):
@@ -692,6 +878,7 @@ class MazeRunner:
                 
                 self.player_pos = [new_x, new_y]
                 self.player_path.append(tuple(self.player_pos))
+                self._record_trail(self.player_trail, tuple(self.player_pos))
                 self.last_player_positions.append(tuple(self.player_pos))
                 # Update player direction for Pacman facing
                 self.player_direction = (dx, dy)
@@ -733,6 +920,7 @@ class MazeRunner:
         self.ai_cost += terrain_cost
         
         self.ai_pos = list(next_pos)
+        self._record_trail(self.ai_trail, tuple(self.ai_pos))
         self.current_ai_path.pop(0)
         
         # Check if AI reached goal
@@ -1034,16 +1222,25 @@ class MazeRunner:
         """Draw the maze grid with enhanced visuals"""
         grid_width = GRID_SIZE * CELL_SIZE
         grid_height = GRID_SIZE * CELL_SIZE
+        visible_cells = None
+        if self.blind_duel:
+            visible_cells = self._compute_blind_visible_cells()
         
         # Grid background
-        self.draw_rounded_rect(self.screen, (10, 10, grid_width, grid_height), 
+        self.draw_rounded_rect(self.screen, (GRID_LEFT_PADDING, GRID_TOP_PADDING, grid_width, grid_height), 
                               CARD_BG, 12, 2, LIGHT_BG)
         
         for i in range(GRID_SIZE):
             for j in range(GRID_SIZE):
-                x = j * CELL_SIZE + 10
-                y = i * CELL_SIZE + 10
+                x = j * CELL_SIZE + GRID_LEFT_PADDING
+                y = i * CELL_SIZE + GRID_TOP_PADDING
                 pos = (i, j)
+
+                if visible_cells is not None and pos not in visible_cells:
+                    # Hide unseen cells with a deep shadow
+                    pygame.draw.rect(self.screen, (5, 6, 14), (x, y, CELL_SIZE, CELL_SIZE))
+                    pygame.draw.rect(self.screen, (15, 18, 32), (x, y, CELL_SIZE, CELL_SIZE), 1)
+                    continue
                 
                 # Get terrain color
                 terrain = self.grid[i][j]
@@ -1134,7 +1331,7 @@ class MazeRunner:
         
         # Draw checkpoints with enhanced animation
         for cp in self.checkpoints:
-            x, y = cp[1] * CELL_SIZE + 10, cp[0] * CELL_SIZE + 10
+            x, y = cp[1] * CELL_SIZE + GRID_LEFT_PADDING, cp[0] * CELL_SIZE + GRID_TOP_PADDING
             pulse = self.anim_manager.pulse(0.7, 1.0)
             size = int(CELL_SIZE * 0.65 * pulse)
             offset = (CELL_SIZE - size) // 2
@@ -1159,8 +1356,8 @@ class MazeRunner:
                 self.screen.blit(check_surf, (x, y))
         
         # Draw start and goal with enhanced styling
-        start_x, start_y = self.start[1] * CELL_SIZE + 10, self.start[0] * CELL_SIZE + 10
-        goal_x, goal_y = self.goal[1] * CELL_SIZE + 10, self.goal[0] * CELL_SIZE + 10
+        start_x, start_y = self.start[1] * CELL_SIZE + GRID_LEFT_PADDING, self.start[0] * CELL_SIZE + GRID_TOP_PADDING
+        goal_x, goal_y = self.goal[1] * CELL_SIZE + GRID_LEFT_PADDING, self.goal[0] * CELL_SIZE + GRID_TOP_PADDING
         
         # Start position with glow
         glow_size = int(CELL_SIZE * self.anim_manager.pulse(1.1, 1.3))
@@ -1205,8 +1402,8 @@ class MazeRunner:
         self.screen.blit(glow_surf, (goal_x + glow_offset, goal_y + glow_offset))
         
         # Draw Pacman character
-        player_x = self.player_pos[1] * CELL_SIZE + 10 + CELL_SIZE // 2
-        player_y = self.player_pos[0] * CELL_SIZE + 10 + CELL_SIZE // 2
+        player_x = self.player_pos[1] * CELL_SIZE + GRID_LEFT_PADDING + CELL_SIZE // 2
+        player_y = self.player_pos[0] * CELL_SIZE + GRID_TOP_PADDING + CELL_SIZE // 2
         pacman_size = (CELL_SIZE - 10) // 2
         
         # Player shadow
@@ -1288,8 +1485,8 @@ class MazeRunner:
         
         # Draw AI Ghost (in duel mode)
         if self.mode == GameMode.AI_DUEL:
-            ai_x = self.ai_pos[1] * CELL_SIZE + 10 + CELL_SIZE // 2
-            ai_y = self.ai_pos[0] * CELL_SIZE + 10 + CELL_SIZE // 2
+            ai_x = self.ai_pos[1] * CELL_SIZE + GRID_LEFT_PADDING + CELL_SIZE // 2
+            ai_y = self.ai_pos[0] * CELL_SIZE + GRID_TOP_PADDING + CELL_SIZE // 2
             ghost_size = (CELL_SIZE - 10) // 2
             
             # Ghost shadow
@@ -1382,30 +1579,299 @@ class MazeRunner:
             # Blit ghost
             self.screen.blit(ghost_surf, (ai_x - ghost_size, ai_y - int(ghost_size * 1.1)))
         
-        # Draw fog of war overlay if enabled
-        if self.fog_of_war:
+        if self.blind_duel:
+            self._draw_blind_duel_overlay(visible_cells)
+            self._draw_duel_trails()
+        elif self.fog_of_war:
             fog_surface = pygame.Surface((grid_width, grid_height), pygame.SRCALPHA)
             reveal_radius = 3  # Manhattan distance
             
             for i in range(GRID_SIZE):
                 for j in range(GRID_SIZE):
                     pos = (i, j)
-                    # Calculate Manhattan distance from player
                     dist = abs(i - self.player_pos[0]) + abs(j - self.player_pos[1])
                     
-                    # Always reveal start and goal positions
                     if pos == self.start or pos == self.goal:
                         continue
                     
-                    # Reveal cells within reveal_radius steps of player
                     if dist > reveal_radius:
-                        # Calculate fog intensity (darker as distance increases)
                         fog_intensity = min(220, 180 + (dist - reveal_radius) * 15)
                         fog_surface.fill((0, 0, 0, fog_intensity), 
                                        (j * CELL_SIZE, i * CELL_SIZE, CELL_SIZE, CELL_SIZE))
             
-            # Blit fog overlay on top of everything
-            self.screen.blit(fog_surface, (10, 10))
+            self.screen.blit(fog_surface, (GRID_LEFT_PADDING, GRID_TOP_PADDING))
+
+    def _compute_blind_visible_cells(self) -> Set[Tuple[int, int]]:
+        """Cells that stay illuminated during blind duel."""
+        visible = set()
+        radius = max(1, getattr(self, "blind_visibility_radius", 1))
+
+        def reveal(center: Tuple[int, int]):
+            if center is None:
+                return
+            cx, cy = center
+            for dx in range(-radius, radius + 1):
+                for dy in range(-radius, radius + 1):
+                    if abs(dx) + abs(dy) > radius:
+                        continue
+                    nx = cx + dx
+                    ny = cy + dy
+                    if 0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE:
+                        visible.add((nx, ny))
+
+        reveal(tuple(self.player_pos))
+        reveal(tuple(self.ai_pos))
+        return visible
+
+    def _draw_blind_duel_overlay(self, visible_cells: Optional[Set[Tuple[int, int]]]):
+        """Mask the grid so only immediate surroundings stay visible."""
+        grid_width = GRID_SIZE * CELL_SIZE
+        grid_height = GRID_SIZE * CELL_SIZE
+        mask = pygame.Surface((grid_width, grid_height), pygame.SRCALPHA)
+        mask.fill((2, 4, 10, 245))
+
+        cells = visible_cells or self._compute_blind_visible_cells()
+        for cell in cells:
+            rect = pygame.Rect(
+                cell[1] * CELL_SIZE,
+                cell[0] * CELL_SIZE,
+                CELL_SIZE,
+                CELL_SIZE
+            )
+            # Clear the cell area
+            pygame.draw.rect(mask, (0, 0, 0, 0), rect)
+
+            # Add a subtle glow limited to the tile boundaries
+            glow_rect = rect.inflate(10, 10)
+            glow_surface = pygame.Surface(glow_rect.size, pygame.SRCALPHA)
+            pygame.draw.rect(glow_surface, (20, 40, 90, 160), glow_surface.get_rect(), border_radius=8)
+            inner_rect = glow_surface.get_rect().inflate(-6, -6)
+            if inner_rect.width > 0 and inner_rect.height > 0:
+                pygame.draw.rect(glow_surface, (80, 160, 255, 90), inner_rect, border_radius=6)
+            mask.blit(glow_surface, (glow_rect.x, glow_rect.y))
+
+        self.screen.blit(mask, (GRID_LEFT_PADDING, GRID_TOP_PADDING))
+
+    def _draw_duel_trails(self):
+        """Render glowing trails for player and AI to show their paths."""
+        if self.mode != GameMode.AI_DUEL:
+            return
+
+        grid_surface = pygame.Surface((GRID_SIZE * CELL_SIZE, GRID_SIZE * CELL_SIZE), pygame.SRCALPHA)
+        self._draw_single_trail(grid_surface, self.player_trail, (255, 225, 90))
+        self._draw_single_trail(grid_surface, self.ai_trail, (100, 180, 255))
+        self.screen.blit(grid_surface, (GRID_LEFT_PADDING, GRID_TOP_PADDING))
+
+    def _draw_single_trail(self, surface: pygame.Surface, trail, color):
+        """Helper to render a glowing line for a given trail."""
+        if not trail or len(trail) < 2:
+            return
+
+        points = [
+            (pos[1] * CELL_SIZE + CELL_SIZE // 2, pos[0] * CELL_SIZE + CELL_SIZE // 2)
+            for pos in trail
+        ]
+
+        glow_color = (*color, 60)
+        core_color = (*color, 190)
+        pygame.draw.lines(surface, glow_color, False, points, width=14)
+        pygame.draw.lines(surface, glow_color, False, points, width=10)
+        pygame.draw.lines(surface, core_color, False, points, width=6)
+        pygame.draw.aalines(surface, (*color, 255), False, points)
+
+    def draw_info_panel(self):
+        """Blueprint-inspired side column shown in the mockup."""
+        column_x = GRID_LEFT_PADDING + GRID_SIZE * CELL_SIZE + SIDEBAR_SPACING
+        column_width = INFO_PANEL_WIDTH
+        column_rect = pygame.Rect(column_x - 10, 8, column_width + 20, WINDOW_HEIGHT - 16)
+        pygame.draw.rect(self.screen, (6, 6, 10), column_rect, border_radius=30)
+        pygame.draw.rect(self.screen, (16, 16, 22), column_rect.inflate(-10, -10), border_radius=26)
+
+        title_font = getattr(self, "brand_font_large", self.title_font)
+        title_surf = title_font.render("MAZERUNNER X", True, (245, 228, 90))
+        self.screen.blit(title_surf, title_surf.get_rect(center=(column_x + column_width // 2, 60)))
+
+        card_width = column_width - 30
+
+        content_top = 80
+        bottom_badge_height = 60
+        content_bottom = WINDOW_HEIGHT - 25 - bottom_badge_height
+        content_height = max(200, content_bottom - content_top)
+
+        # Compute responsive card heights so everything fits in the window
+        if self.mode == GameMode.AI_DUEL:
+            # Ratios: player, AI, controls, terrain
+            ratios = (0.26, 0.18, 0.34, 0.22)
+            mins = (130, 110, 150, 130)
+        else:
+            # No AI card
+            ratios = (0.32, 0.0, 0.38, 0.30)
+            mins = (130, 0, 150, 130)
+
+        raw_player = int(content_height * ratios[0])
+        raw_ai = int(content_height * ratios[1])
+        raw_controls = int(content_height * ratios[2])
+        raw_terrain = content_height - (raw_player + raw_ai + raw_controls)
+
+        player_height = max(mins[0], raw_player)
+        ai_height = max(mins[1], raw_ai) if self.mode == GameMode.AI_DUEL else 0
+        controls_height = max(mins[2], raw_controls)
+        terrain_height = max(mins[3], raw_terrain)
+
+        # If we overflow content_height due to mins, shrink terrain to fit
+        used = player_height + ai_height + controls_height + terrain_height
+        if used > content_height:
+            overflow = used - content_height
+            terrain_height = max(mins[3], terrain_height - overflow)
+
+        player_rect = pygame.Rect(column_x + 15, content_top, card_width, player_height)
+        player_lines = [
+            f"Position: ({self.player_pos[0]}, {self.player_pos[1]})",
+            f"Path Length: {len(self.player_path)}",
+            f"Total Cost: {self.player_cost:.1f}",
+            f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}"
+        ]
+        if self.energy_system:
+            player_lines.append(f"Energy: {self.player_energy:.0f}/{self.max_energy:.0f}")
+        if self.mode == GameMode.AI_DUEL:
+            player_lines.append(f"Duel: {'Blind' if self.blind_duel else 'Normal'}")
+        self._draw_side_card(player_rect, "PLAYER STATS", player_lines, (188, 104, 48))
+
+        controls = [
+            "Arrow Keys - Move",
+            "Mouse - Click to move",
+            "SPACE - Compute Path",
+            "V - Toggle Path",
+            "P - Music",
+            "D - Debug View",
+            "A - Change Algorithm",
+            "R - Restart",
+            "H - Hint",
+            "F - Fog of War",
+            "E - Energy",
+            "C - Compare",
+            "ESC - Pause",
+            "F11 - Fullscreen"
+        ]
+        next_top = player_rect.bottom + 20
+
+        if self.mode == GameMode.AI_DUEL:
+            ai_rect = pygame.Rect(column_x + 15, next_top, card_width, ai_height)
+            ai_lines = [
+                f"Total Cost: {self.ai_cost:.1f}",
+                f"Pos: ({self.ai_pos[0]}, {self.ai_pos[1]})",
+                f"Path Length: {len(self.ai_path)}" if self.ai_path else "Path Length: —",
+            ]
+            if self.pathfinding_result:
+                ai_lines.append(f"Nodes: {self.pathfinding_result.nodes_explored}")
+                ai_lines.append(f"Time: {self.pathfinding_result.computation_time:.1f}ms")
+            ai_lines.append(f"Duel Mode: {'Blind' if self.blind_duel else 'Normal'}")
+            self._draw_side_card(ai_rect, "AI STATS", ai_lines, (120, 32, 32))
+            next_top = ai_rect.bottom + 20
+
+        controls_rect = pygame.Rect(column_x + 15, next_top, card_width, controls_height)
+        self._draw_side_card(controls_rect, "CONTROLS", controls, (18, 110, 60))
+
+        terrain_rect = pygame.Rect(column_x + 15, controls_rect.bottom + 20, card_width, terrain_height)
+        terrain_lines = [
+            "Grass — cost 1",
+            "Water — cost 3",
+            "Mud   — cost 5",
+            "Lava  — impassable"
+        ]
+        self._draw_side_card(terrain_rect, "TERRAIN COST", terrain_lines, (22, 126, 70))
+
+        # Tell badge renderer where the column ends so cards never overlap
+        self._badge_y_override = terrain_rect.bottom + 12
+
+        self._draw_bottom_badges()
+
+        if self.game_over:
+            overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 200))
+            self.screen.blit(overlay, (0, 0))
+            
+            winner_width = 450
+            winner_height = 220
+            card_x = (WINDOW_WIDTH - winner_width) // 2
+            card_y = (WINDOW_HEIGHT - winner_height) // 2
+            
+            self.draw_rounded_rect(self.screen, (card_x, card_y, winner_width, winner_height), 
+                                  CARD_BG, 16, 3, ACCENT)
+            
+            winner_text = f"{self.winner} WINS!"
+            winner_color = SUCCESS if self.winner == "Player" else DANGER
+            winner_surf = self.title_font.render(winner_text, True, winner_color)
+            self.screen.blit(winner_surf, (card_x + (winner_width - winner_surf.get_width()) // 2, card_y + 50))
+            
+            if self.game_over_reason:
+                reason_surf = self.body_font.render(self.game_over_reason, True, TEXT_GRAY)
+                self.screen.blit(reason_surf, (card_x + (winner_width - reason_surf.get_width()) // 2, card_y + 100))
+            
+            restart_text = "Press R to return to menu"
+            restart_surf = self.body_font.render(restart_text, True, TEXT_GRAY)
+            self.screen.blit(restart_surf, (card_x + (winner_width - restart_surf.get_width()) // 2, card_y + 150))
+
+    def _draw_side_card(self, rect: pygame.Rect, header: str, lines, bg_color):
+        pygame.draw.rect(self.screen, (0, 0, 0), rect.inflate(6, 6), border_radius=22)
+        pygame.draw.rect(self.screen, bg_color, rect, border_radius=20)
+        header_font = self.brand_font_small if hasattr(self, "brand_font_small") else self.heading_font
+        header_surf = header_font.render(header, True, TEXT_WHITE)
+        self.screen.blit(header_surf, header_surf.get_rect(midleft=(rect.x + 20, rect.y + 30)))
+
+        separator = pygame.Surface((rect.width - 40, 2), pygame.SRCALPHA)
+        pygame.draw.rect(separator, (255, 255, 255, 65), (0, 0, separator.get_width(), 2), border_radius=1)
+        self.screen.blit(separator, (rect.x + 20, rect.y + 48))
+
+        body_font = self.body_font
+        usable_height = rect.height - 65
+        line_height = 22
+        max_items = max(1, usable_height // line_height)
+        for idx, line in enumerate(lines[:max_items]):
+            if not line:
+                continue
+            text = body_font.render(line, True, TEXT_WHITE)
+            self.screen.blit(text, (rect.x + 18, rect.y + 60 + idx * 22))
+
+    def _draw_bottom_badges(self):
+        total_width = GRID_SIZE * CELL_SIZE
+        start_x = GRID_LEFT_PADDING
+        badge_height = 56
+        default_y = GRID_TOP_PADDING + GRID_SIZE * CELL_SIZE - 10
+        badge_y = getattr(self, "_badge_y_override", None)
+        y = badge_y if badge_y is not None else default_y
+        # Clamp inside window so badges never disappear off-screen
+        y = min(max(GRID_TOP_PADDING, y), WINDOW_HEIGHT - badge_height - 10)
+        left_width = int(total_width * 0.58)
+        right_width = total_width - left_width - 8
+
+        game_mode_rect = pygame.Rect(start_x, y, left_width, badge_height)
+        algo_rect = pygame.Rect(game_mode_rect.right + 8, y, right_width, badge_height)
+
+        self._draw_badge(game_mode_rect, "Game Mode", self.mode.value.replace("_", " ").upper(),
+                         (150, 82, 236))
+
+        algo_names = {
+            Algorithm.DIJKSTRA: "DIJKSTRA",
+            Algorithm.ASTAR_MANHATTAN: "A* MANHATTAN",
+            Algorithm.ASTAR_EUCLIDEAN: "A* EUCLIDEAN",
+            Algorithm.BIDIRECTIONAL: "BIDIRECTIONAL",
+            Algorithm.MULTI_GOAL: "MULTI GOAL"
+        }
+        self._draw_badge(algo_rect, "Algorithm", algo_names.get(self.algorithm, "UNKNOWN"),
+                         (34, 110, 220))
+
+        if hasattr(self, "_badge_y_override"):
+            delattr(self, "_badge_y_override")
+
+    def _draw_badge(self, rect: pygame.Rect, label: str, value: str, color):
+        pygame.draw.rect(self.screen, color, rect, border_radius=18)
+        label_font = self.small_font
+        value_font = getattr(self, "brand_font_small", self.heading_font)
+        label_surf = label_font.render(label.upper(), True, TEXT_WHITE)
+        self.screen.blit(label_surf, (rect.x + 16, rect.y + 8))
+        value_surf = value_font.render(value, True, TEXT_WHITE)
+        self.screen.blit(value_surf, (rect.x + 16, rect.y + 28))
 
     def _create_placeholder_background(self):
         """Create a procedural gradient placeholder background Surface."""
@@ -1435,8 +1901,8 @@ class MazeRunner:
         surf.blit(noise, (0, 0))
         return surf
     
-    def draw_info_panel(self):
-        """Draw enhanced information panel (compact version)"""
+    def draw_info_panel_legacy(self):
+        """Draw enhanced information panel with improved visual design"""
         # Top HUD bar (semi-transparent) — shows title and current mode
         try:
             hud = pygame.Surface((WINDOW_WIDTH, 48), pygame.SRCALPHA)
@@ -1447,39 +1913,103 @@ class MazeRunner:
             hud.blit(mode_text, (220, 12))
             # Blit HUD on top of background/grid (will be drawn when this panel is called)
             self.screen.blit(hud, (0, 0))
-            # (Button moved to the bottom of the info panel)
         except Exception:
             pass
-        panel_x = GRID_SIZE * CELL_SIZE + 30
-        y_offset = 15
-        spacing = 8  # Reduced spacing between panels
         
-        # Panel background
+        panel_x = GRID_LEFT_PADDING + GRID_SIZE * CELL_SIZE + SIDEBAR_SPACING
+        y_offset = 20
+        spacing = 12  # Increased spacing for better breathing room
+        
+        # Panel background with gradient effect and shadow
+        panel_rect = pygame.Rect(panel_x-10, 10, INFO_PANEL_WIDTH, WINDOW_HEIGHT-20)
+        
+        # Draw shadow
+        shadow_surf = pygame.Surface((INFO_PANEL_WIDTH + 4, WINDOW_HEIGHT - 20 + 4), pygame.SRCALPHA)
+        shadow_surf.fill((0, 0, 0, 80))
+        self.screen.blit(shadow_surf, (panel_x - 8, 12))
+        
+        # Main panel background with subtle gradient
         self.draw_rounded_rect(self.screen, (panel_x-10, 10, INFO_PANEL_WIDTH, WINDOW_HEIGHT-20), 
-                              CARD_BG, 12, 2, LIGHT_BG)
+                              CARD_BG, 14, 2, LIGHT_BG)
         
-        # Title (smaller)
+        # Add subtle inner glow at top
+        glow_surf = pygame.Surface((INFO_PANEL_WIDTH - 20, 60), pygame.SRCALPHA)
+        for i in range(60):
+            alpha = int(30 * (1 - i / 60))
+            pygame.draw.line(glow_surf, (*ACCENT, alpha), (0, i), (INFO_PANEL_WIDTH - 20, i))
+        self.screen.blit(glow_surf, (panel_x, 10))
+        
+        # Enhanced title section with icon-like decoration
+        title_y = y_offset
+        # Title with gradient effect
         title = self.heading_font.render("MazeRunner X", True, TEXT_WHITE)
-        self.screen.blit(title, (panel_x, y_offset))
-        pygame.draw.rect(self.screen, ACCENT, (panel_x, y_offset+28, 200, 2), border_radius=1)
-        y_offset += 40
+        self.screen.blit(title, (panel_x + 15, title_y))
         
-        # Mode card (compact)
-        mode_height = 55
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, mode_height), 
-                              LIGHT_BG, 6)
+        # Decorative accent line with gradient
+        accent_line = pygame.Surface((180, 3), pygame.SRCALPHA)
+        for i in range(180):
+            alpha = int(255 * (1 - i / 180))
+            pygame.draw.line(accent_line, (*ACCENT, alpha), (i, 0), (i, 3))
+        self.screen.blit(accent_line, (panel_x + 15, title_y + 30))
+        
+        # Small decorative dot
+        pygame.draw.circle(self.screen, ACCENT, (panel_x + 200, title_y + 15), 3)
+        
+        y_offset += 50
+        
+        # Mode card (enhanced with icon and better styling)
+        mode_height = 70
+        mode_card_rect = (panel_x + 10, y_offset, INFO_PANEL_WIDTH-40, mode_height)
+        
+        # Card shadow
+        shadow_surf = pygame.Surface((INFO_PANEL_WIDTH-40 + 2, mode_height + 2), pygame.SRCALPHA)
+        shadow_surf.fill((0, 0, 0, 60))
+        self.screen.blit(shadow_surf, (panel_x + 11, y_offset + 1))
+        
+        self.draw_rounded_rect(self.screen, mode_card_rect, LIGHT_BG, 14, 1, (60, 65, 90))
+        
+        # Left accent bar
+        pygame.draw.rect(self.screen, ACCENT, (panel_x + 10, y_offset + 8, 4, mode_height - 16), border_radius=2)
+        
+        # Icon-like decoration (small square)
+        icon_rect = pygame.Rect(panel_x + 20, y_offset + 12, 8, 8)
+        pygame.draw.rect(self.screen, ACCENT_LIGHT, icon_rect, border_radius=2)
+        
         mode_label = self.tiny_font.render("GAME MODE", True, TEXT_GRAY)
-        self.screen.blit(mode_label, (panel_x+12, y_offset+8))
-        mode_value = self.body_font.render(self.mode.value.upper().replace("_", " "), True, TEXT_WHITE)
-        self.screen.blit(mode_value, (panel_x+12, y_offset+25))
+        self.screen.blit(mode_label, (panel_x+35, y_offset+10))
+        mode_value = self.body_font.render(self.mode.value.upper().replace("_", " "), True, ACCENT_LIGHT)
+        self.screen.blit(mode_value, (panel_x+35, y_offset+32))
+        
+        # Small badge indicator
+        badge_width = 12
+        badge_height = 12
+        badge_x = panel_x + INFO_PANEL_WIDTH - 50
+        badge_y = y_offset + 10
+        pygame.draw.circle(self.screen, ACCENT, (badge_x, badge_y), 6)
+        pygame.draw.circle(self.screen, ACCENT_LIGHT, (badge_x, badge_y), 4)
+        
         y_offset += mode_height + spacing
         
-        # Algorithm card (compact)
-        algo_height = 55
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, algo_height), 
-                              LIGHT_BG, 6)
+        # Algorithm card (enhanced with icon and better styling)
+        algo_height = 70
+        algo_card_rect = (panel_x + 10, y_offset, INFO_PANEL_WIDTH-40, algo_height)
+        
+        # Card shadow
+        shadow_surf = pygame.Surface((INFO_PANEL_WIDTH-40 + 2, algo_height + 2), pygame.SRCALPHA)
+        shadow_surf.fill((0, 0, 0, 60))
+        self.screen.blit(shadow_surf, (panel_x + 11, y_offset + 1))
+        
+        self.draw_rounded_rect(self.screen, algo_card_rect, LIGHT_BG, 14, 1, (60, 65, 90))
+        
+        # Left accent bar
+        pygame.draw.rect(self.screen, INFO, (panel_x + 10, y_offset + 8, 4, algo_height - 16), border_radius=2)
+        
+        # Icon-like decoration (small circle)
+        pygame.draw.circle(self.screen, INFO, (panel_x + 24, y_offset + 16), 4)
+        pygame.draw.circle(self.screen, (100, 150, 255), (panel_x + 24, y_offset + 16), 2)
+        
         algo_label = self.tiny_font.render("ALGORITHM", True, TEXT_GRAY)
-        self.screen.blit(algo_label, (panel_x+12, y_offset+8))
+        self.screen.blit(algo_label, (panel_x+35, y_offset+10))
         algo_names = {
             Algorithm.DIJKSTRA: "Dijkstra",
             Algorithm.ASTAR_MANHATTAN: "A* (Manhattan)",
@@ -1488,24 +2018,58 @@ class MazeRunner:
             Algorithm.MULTI_GOAL: "Multi-Goal"
         }
         algo_value = self.body_font.render(algo_names[self.algorithm], True, TEXT_WHITE)
-        self.screen.blit(algo_value, (panel_x+12, y_offset+25))
+        self.screen.blit(algo_value, (panel_x+35, y_offset+32))
+        
+        # Small badge indicator
+        badge_x = panel_x + INFO_PANEL_WIDTH - 50
+        badge_y = y_offset + 10
+        pygame.draw.circle(self.screen, INFO, (badge_x, badge_y), 6)
+        pygame.draw.circle(self.screen, (100, 150, 255), (badge_x, badge_y), 4)
+        
         y_offset += algo_height + spacing
         
-        # Player stats card (highlighted and prominent)
+        # Player stats card (enhanced with gradient and better styling)
         num_stats = 3 + (1 if self.energy_system else 0)
-        player_height = 35 + num_stats * 20 + (10 if self.energy_system else 0)
+        player_height = 45 + num_stats * 22 + (15 if self.energy_system else 0)
+        player_card_rect = (panel_x + 10, y_offset, INFO_PANEL_WIDTH-40, player_height)
         
-        # Draw highlighted background with accent border
-        player_card_bg = (50, 55, 80)  # Slightly lighter than CARD_BG
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, player_height), 
-                              player_card_bg, 8, 3, ACCENT)  # 3px accent border
+        # Card shadow
+        shadow_surf = pygame.Surface((INFO_PANEL_WIDTH-40 + 4, player_height + 4), pygame.SRCALPHA)
+        shadow_surf.fill((0, 0, 0, 80))
+        self.screen.blit(shadow_surf, (panel_x + 12, y_offset + 2))
+        
+        # Draw highlighted background with gradient effect
+        player_card_bg = (50, 55, 80)
+        self.draw_rounded_rect(self.screen, player_card_rect, player_card_bg, 16, 3, ACCENT)
+        
+        # Gradient overlay at top
+        gradient_surf = pygame.Surface((INFO_PANEL_WIDTH-40, 30), pygame.SRCALPHA)
+        for i in range(30):
+            alpha = int(40 * (1 - i / 30))
+            pygame.draw.line(gradient_surf, (*ACCENT, alpha), (0, i), (INFO_PANEL_WIDTH-40, i))
+        self.screen.blit(gradient_surf, (panel_x + 10, y_offset))
+        
+        # Left accent bar (thicker)
+        pygame.draw.rect(self.screen, ACCENT, (panel_x + 10, y_offset + 10, 5, player_height - 20), border_radius=2)
+        
+        # Player icon decoration
+        icon_x, icon_y = panel_x + 22, y_offset + 15
+        # Draw a simple player icon (circle with triangle)
+        pygame.draw.circle(self.screen, ACCENT_LIGHT, (icon_x, icon_y), 6)
+        # Small triangle pointing up
+        triangle_points = [(icon_x, icon_y - 4), (icon_x - 3, icon_y + 2), (icon_x + 3, icon_y + 2)]
+        pygame.draw.polygon(self.screen, TEXT_WHITE, triangle_points)
         
         # Highlighted title with accent color
-        player_title = self.small_font.render("PLAYER STATS", True, ACCENT_LIGHT)  # Brighter, larger font
-        self.screen.blit(player_title, (panel_x+12, y_offset+10))
+        player_title = self.small_font.render("PLAYER STATS", True, ACCENT_LIGHT)
+        self.screen.blit(player_title, (panel_x+35, y_offset+12))
         
-        # Add accent underline
-        pygame.draw.rect(self.screen, ACCENT, (panel_x+12, y_offset+28, INFO_PANEL_WIDTH-44, 2), border_radius=1)
+        # Enhanced accent underline with gradient
+        underline_surf = pygame.Surface((INFO_PANEL_WIDTH-60, 3), pygame.SRCALPHA)
+        for i in range(INFO_PANEL_WIDTH-60):
+            alpha = int(255 * (1 - i / (INFO_PANEL_WIDTH-60)))
+            pygame.draw.line(underline_surf, (*ACCENT, min(255, alpha + 100)), (i, 0), (i, 3))
+        self.screen.blit(underline_surf, (panel_x+35, y_offset+32))
         
         stats = [
             f"Cost: {self.player_cost:.1f}",
@@ -1516,63 +2080,98 @@ class MazeRunner:
         if self.energy_system:
             energy_pct = (self.player_energy / self.max_energy) * 100
             stats.append(f"Energy: {energy_pct:.0f}%")
-            # Energy bar (compact)
-            bar_width = INFO_PANEL_WIDTH - 44
-            bar_height = 7
-            bar_x = panel_x + 12
-            bar_y = y_offset + 35 + num_stats * 20
-            pygame.draw.rect(self.screen, DARK_BG, (bar_x, bar_y, bar_width, bar_height), border_radius=3)
+            # Enhanced energy bar
+            bar_width = INFO_PANEL_WIDTH - 70
+            bar_height = 10
+            bar_x = panel_x + 35
+            bar_y = y_offset + 45 + num_stats * 22
+            
+            # Bar background with border
+            pygame.draw.rect(self.screen, DARK_BG, (bar_x, bar_y, bar_width, bar_height), border_radius=5)
+            pygame.draw.rect(self.screen, (30, 35, 50), (bar_x, bar_y, bar_width, bar_height), width=1, border_radius=5)
+            
             fill_width = int(bar_width * (self.player_energy / self.max_energy))
             energy_color = SUCCESS if energy_pct > 50 else WARNING if energy_pct > 25 else DANGER
-            pygame.draw.rect(self.screen, energy_color, (bar_x, bar_y, fill_width, bar_height), border_radius=3)
-            # Add glow to energy bar
+            
             if fill_width > 0:
-                glow_surf = pygame.Surface((fill_width, bar_height), pygame.SRCALPHA)
-                glow_surf.fill((*energy_color, 100))
-                self.screen.blit(glow_surf, (bar_x, bar_y))
+                # Bar fill with gradient
+                fill_surf = pygame.Surface((fill_width, bar_height), pygame.SRCALPHA)
+                for i in range(fill_width):
+                    alpha = int(255 * (1 - i / max(1, fill_width)))
+                    pygame.draw.line(fill_surf, (*energy_color, 255), (i, 0), (i, bar_height))
+                self.screen.blit(fill_surf, (bar_x, bar_y))
+                
+                # Inner highlight
+                highlight_height = 3
+                highlight_y = bar_y + (bar_height - highlight_height) // 2
+                highlight_surf = pygame.Surface((fill_width, highlight_height), pygame.SRCALPHA)
+                highlight_surf.fill((255, 255, 255, 80))
+                self.screen.blit(highlight_surf, (bar_x, highlight_y))
+                
+                # Glow effect
+                glow_surf = pygame.Surface((fill_width + 4, bar_height + 4), pygame.SRCALPHA)
+                glow_surf.fill((*energy_color, 60))
+                self.screen.blit(glow_surf, (bar_x - 2, bar_y - 2))
         
-        # Draw stats with better visibility
+        # Draw stats with better visibility and icons
         for i, stat in enumerate(stats):
-            # Use body font for better readability
+            # Small bullet point
+            pygame.draw.circle(self.screen, ACCENT, (panel_x + 35, y_offset + 45 + i*22 + 7), 2)
+            # Stat text
             surf = self.body_font.render(stat, True, TEXT_WHITE)
-            self.screen.blit(surf, (panel_x+12, y_offset+35 + i*20))
+            self.screen.blit(surf, (panel_x+45, y_offset+45 + i*22))
         
         y_offset += player_height + spacing
         
-        # AI stats card (compact, conditional)
+        # AI stats card (enhanced, conditional)
         if self.mode == GameMode.AI_DUEL or self.show_ai_path:
-            num_ai_stats = 4 + (2 if self.mode == GameMode.AI_DUEL else 0)
-            ai_height = 30 + num_ai_stats * 18
+            num_ai_stats = 4 + (3 if self.mode == GameMode.AI_DUEL else 0)
+            ai_height = 40 + num_ai_stats * 20
+            ai_card_rect = (panel_x + 10, y_offset, INFO_PANEL_WIDTH-40, ai_height)
             
             # Highlight when in AI Duel mode
             if self.mode == GameMode.AI_DUEL:
                 ai_card_bg = (50, 55, 80)
                 border_width = 3
-                border_color = ACCENT
-                title_color = ACCENT_LIGHT
-                underline_color = ACCENT
+                border_color = DANGER  # Red for AI opponent
+                title_color = DANGER
+                accent_color = DANGER
             else:
                 ai_card_bg = LIGHT_BG
-                border_width = 0
-                border_color = None
+                border_width = 1
+                border_color = (60, 65, 90)
                 title_color = TEXT_GRAY
-                underline_color = None
+                accent_color = INFO
             
-            self.draw_rounded_rect(
-                self.screen,
-                (panel_x, y_offset, INFO_PANEL_WIDTH-20, ai_height),
-                ai_card_bg,
-                8,
-                border_width,
-                border_color
-            )
+            # Card shadow
+            shadow_surf = pygame.Surface((INFO_PANEL_WIDTH-40 + 2, ai_height + 2), pygame.SRCALPHA)
+            shadow_surf.fill((0, 0, 0, 60))
+            self.screen.blit(shadow_surf, (panel_x + 11, y_offset + 1))
+            
+            self.draw_rounded_rect(self.screen, ai_card_rect, ai_card_bg, 14, border_width, border_color)
+            
+            # Left accent bar
+            pygame.draw.rect(self.screen, accent_color, (panel_x + 10, y_offset + 10, 4, ai_height - 20), border_radius=2)
+            
+            # AI icon decoration (ghost-like shape)
+            icon_x, icon_y = panel_x + 22, y_offset + 15
+            # Simple ghost icon
+            pygame.draw.circle(self.screen, accent_color, (icon_x, icon_y - 2), 5)
+            # Wavy bottom
+            wavy_points = [(icon_x - 5, icon_y + 3), (icon_x - 3, icon_y + 1), (icon_x, icon_y + 3),
+                          (icon_x + 3, icon_y + 1), (icon_x + 5, icon_y + 3)]
+            pygame.draw.polygon(self.screen, accent_color, wavy_points)
             
             ai_title_font = self.small_font if self.mode == GameMode.AI_DUEL else self.tiny_font
             ai_title = ai_title_font.render("AI STATS", True, title_color)
-            self.screen.blit(ai_title, (panel_x+12, y_offset+10 if self.mode == GameMode.AI_DUEL else y_offset+8))
-            if underline_color:
-                pygame.draw.rect(self.screen, underline_color,
-                                 (panel_x+12, y_offset+28, INFO_PANEL_WIDTH-44, 2), border_radius=1)
+            self.screen.blit(ai_title, (panel_x+35, y_offset+12 if self.mode == GameMode.AI_DUEL else y_offset+10))
+            
+            if border_color:
+                underline_surf = pygame.Surface((INFO_PANEL_WIDTH-60, 2), pygame.SRCALPHA)
+                for i in range(INFO_PANEL_WIDTH-60):
+                    alpha = int(200 * (1 - i / max(1, INFO_PANEL_WIDTH-60)))
+                    pygame.draw.line(underline_surf, (*accent_color, alpha + 55), (i, 0), (i, 2))
+                self.screen.blit(underline_surf, (panel_x+35, y_offset+32))
             
             if self.pathfinding_result:
                 ai_stats = [
@@ -1584,27 +2183,48 @@ class MazeRunner:
                 if self.mode == GameMode.AI_DUEL:
                     ai_stats.append(f"Pos: ({self.ai_pos[0]}, {self.ai_pos[1]})")
                     ai_stats.append(f"AI Cost: {self.ai_cost:.1f}")
+                    ai_stats.append(f"Duel Mode: {'Blind' if self.blind_duel else 'Normal'}")
             else:
                 ai_stats = ["No path computed"]
             
             for i, stat in enumerate(ai_stats):
                 font = self.body_font if self.mode == GameMode.AI_DUEL else self.tiny_font
+                # Small bullet point
+                pygame.draw.circle(self.screen, accent_color, (panel_x + 35, y_offset + 45 + i*20 + 7), 2)
                 surf = font.render(stat, True, TEXT_WHITE)
-                offset_y = y_offset + (34 if self.mode == GameMode.AI_DUEL else 28)
-                line_spacing = 20 if self.mode == GameMode.AI_DUEL else 18
-                self.screen.blit(surf, (panel_x+12, offset_y + i*line_spacing))
+                offset_y = y_offset + (45 if self.mode == GameMode.AI_DUEL else 40)
+                self.screen.blit(surf, (panel_x+45, offset_y + i*20))
             
             y_offset += ai_height + spacing
         
-        # Algorithm comparison (extension feature, compact)
+        # Algorithm comparison (enhanced, extension feature)
         if self.algorithm_comparison and self.comparison_results:
-            comp_height = 30 + len(self.comparison_results) * 22 + 5
+            comp_height = 40 + len(self.comparison_results) * 24 + 5
             # Check if it fits
             if y_offset + comp_height < WINDOW_HEIGHT - 20:
-                self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, comp_height), 
-                                      LIGHT_BG, 6)
+                comp_card_rect = (panel_x + 10, y_offset, INFO_PANEL_WIDTH-40, comp_height)
+                
+                # Card shadow
+                shadow_surf = pygame.Surface((INFO_PANEL_WIDTH-40 + 2, comp_height + 2), pygame.SRCALPHA)
+                shadow_surf.fill((0, 0, 0, 60))
+                self.screen.blit(shadow_surf, (panel_x + 11, y_offset + 1))
+                
+                self.draw_rounded_rect(self.screen, comp_card_rect, LIGHT_BG, 14, 1, (60, 65, 90))
+                
+                # Left accent bar
+                pygame.draw.rect(self.screen, INFO, (panel_x + 10, y_offset + 10, 4, comp_height - 20), border_radius=2)
+                
+                # Comparison icon decoration
+                icon_x, icon_y = panel_x + 22, y_offset + 15
+                # Simple comparison icon (two overlapping circles)
+                pygame.draw.circle(self.screen, INFO, (icon_x - 2, icon_y), 4, width=1)
+                pygame.draw.circle(self.screen, INFO, (icon_x + 2, icon_y), 4, width=1)
+                
                 comp_title = self.tiny_font.render("ALGORITHM COMPARISON", True, TEXT_GRAY)
-                self.screen.blit(comp_title, (panel_x+12, y_offset+8))
+                self.screen.blit(comp_title, (panel_x+35, y_offset+12))
+                
+                # Underline
+                pygame.draw.rect(self.screen, (80, 85, 110), (panel_x+35, y_offset+28, INFO_PANEL_WIDTH-70, 1), border_radius=1)
                 
                 algo_names_short = {
                     Algorithm.DIJKSTRA: "Dijkstra",
@@ -1613,16 +2233,19 @@ class MazeRunner:
                     Algorithm.BIDIRECTIONAL: "Bidir A*"
                 }
                 
-                y_comp = y_offset + 28
+                y_comp = y_offset + 38
                 for algo, result in self.comparison_results.items():
+                    # Small bullet point
+                    pygame.draw.circle(self.screen, INFO, (panel_x + 35, y_comp + 7), 2)
+                    # Text
                     text = f"{algo_names_short.get(algo, 'Unknown')}: {result.cost:.1f}, {result.nodes_explored}n, {result.computation_time:.1f}ms"
                     surf = self.tiny_font.render(text, True, TEXT_WHITE)
-                    self.screen.blit(surf, (panel_x+12, y_comp))
-                    y_comp += 22
+                    self.screen.blit(surf, (panel_x+45, y_comp))
+                    y_comp += 24
                 
                 y_offset += comp_height + spacing
         
-        # Controls card (compact, scrollable if needed)
+        # Controls card (enhanced with better styling)
         controls = [
             "Arrow Keys - Move",
             "Mouse Click - Move",
@@ -1635,26 +2258,63 @@ class MazeRunner:
             "H - Hint",
             "F - Fog of War",
             "E - Energy",
-            "C - Compare"
+            "C - Compare",
+            "ESC - Pause",
+            "F11 - Fullscreen"
         ]
+
+        if self.mode == GameMode.AI_DUEL:
+            controls = [ctrl for ctrl in controls if not ctrl.startswith("F -")]
         
         # Calculate available space
         remaining_space = WINDOW_HEIGHT - y_offset - 20
-        controls_height = min(30 + len(controls) * 16, remaining_space - 10)
-        max_visible_controls = (controls_height - 30) // 16
+        controls_height = min(40 + len(controls) * 18, remaining_space - 10)
+        max_visible_controls = (controls_height - 40) // 18
+        controls_card_rect = (panel_x + 10, y_offset, INFO_PANEL_WIDTH-40, controls_height)
         
-        self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, controls_height), 
-                              LIGHT_BG, 6)
+        # Card shadow
+        shadow_surf = pygame.Surface((INFO_PANEL_WIDTH-40 + 2, controls_height + 2), pygame.SRCALPHA)
+        shadow_surf.fill((0, 0, 0, 60))
+        self.screen.blit(shadow_surf, (panel_x + 11, y_offset + 1))
+        
+        self.draw_rounded_rect(self.screen, controls_card_rect, LIGHT_BG, 14, 1, (60, 65, 90))
+        
+        # Left accent bar
+        pygame.draw.rect(self.screen, WARNING, (panel_x + 10, y_offset + 10, 4, controls_height - 20), border_radius=2)
+        
+        # Keyboard icon decoration
+        icon_x, icon_y = panel_x + 22, y_offset + 15
+        # Simple keyboard icon (rectangle with lines)
+        pygame.draw.rect(self.screen, WARNING, (icon_x - 4, icon_y - 2, 8, 5), width=1, border_radius=1)
+        pygame.draw.line(self.screen, WARNING, (icon_x - 2, icon_y), (icon_x + 2, icon_y), 1)
+        
         controls_title = self.tiny_font.render("CONTROLS", True, TEXT_GRAY)
-        self.screen.blit(controls_title, (panel_x+12, y_offset+8))
+        self.screen.blit(controls_title, (panel_x+35, y_offset+12))
+        
+        # Underline
+        pygame.draw.rect(self.screen, (80, 85, 110), (panel_x+35, y_offset+28, INFO_PANEL_WIDTH-70, 1), border_radius=1)
         
         for i, control in enumerate(controls[:max_visible_controls]):
-            surf = self.tiny_font.render(control, True, TEXT_WHITE)
-            self.screen.blit(surf, (panel_x+12, y_offset+28 + i*16))
+            # Split key and description
+            if " - " in control:
+                key_part, desc_part = control.split(" - ", 1)
+                # Key badge
+                key_width = self.tiny_font.size(key_part)[0] + 8
+                key_rect = (panel_x + 35, y_offset + 38 + i*18, key_width, 14)
+                pygame.draw.rect(self.screen, (40, 45, 70), key_rect, border_radius=3)
+                pygame.draw.rect(self.screen, (60, 65, 90), key_rect, width=1, border_radius=3)
+                key_surf = self.tiny_font.render(key_part, True, ACCENT_LIGHT)
+                self.screen.blit(key_surf, (panel_x + 39, y_offset + 40 + i*18))
+                # Description
+                desc_surf = self.tiny_font.render(desc_part, True, TEXT_WHITE)
+                self.screen.blit(desc_surf, (panel_x + 35 + key_width + 6, y_offset + 40 + i*18))
+            else:
+                surf = self.tiny_font.render(control, True, TEXT_WHITE)
+                self.screen.blit(surf, (panel_x+35, y_offset+38 + i*18))
         
         y_offset += controls_height + spacing
         
-        # Legend card (compact, only if space available)
+        # Legend card (enhanced, only if space available)
         legend = [
             ("Grass = 1", TERRAIN_COLORS["GRASS"]),
             ("Water = 3", TERRAIN_COLORS["WATER"]),
@@ -1663,16 +2323,56 @@ class MazeRunner:
         ]
         
         if y_offset + 100 < WINDOW_HEIGHT - 10:
-            legend_height = 30 + len(legend) * 20
-            self.draw_rounded_rect(self.screen, (panel_x, y_offset, INFO_PANEL_WIDTH-20, legend_height), 
-                                  LIGHT_BG, 6)
+            legend_height = 40 + len(legend) * 24
+            legend_card_rect = (panel_x + 10, y_offset, INFO_PANEL_WIDTH-40, legend_height)
+            
+            # Card shadow
+            shadow_surf = pygame.Surface((INFO_PANEL_WIDTH-40 + 2, legend_height + 2), pygame.SRCALPHA)
+            shadow_surf.fill((0, 0, 0, 60))
+            self.screen.blit(shadow_surf, (panel_x + 11, y_offset + 1))
+            
+            self.draw_rounded_rect(self.screen, legend_card_rect, LIGHT_BG, 14, 1, (60, 65, 90))
+            
+            # Left accent bar
+            pygame.draw.rect(self.screen, SUCCESS, (panel_x + 10, y_offset + 10, 4, legend_height - 20), border_radius=2)
+            
+            # Map icon decoration
+            icon_x, icon_y = panel_x + 22, y_offset + 15
+            # Simple map icon (grid)
+            for dx in range(2):
+                for dy in range(2):
+                    pygame.draw.rect(self.screen, SUCCESS, (icon_x + dx*3, icon_y + dy*3, 2, 2), width=1)
+            
             legend_title = self.tiny_font.render("TERRAIN COSTS", True, TEXT_GRAY)
-            self.screen.blit(legend_title, (panel_x+12, y_offset+8))
+            self.screen.blit(legend_title, (panel_x+35, y_offset+12))
+            
+            # Underline
+            pygame.draw.rect(self.screen, (80, 85, 110), (panel_x+35, y_offset+28, INFO_PANEL_WIDTH-70, 1), border_radius=1)
             
             for i, (text, color) in enumerate(legend):
+                # Text
                 surf = self.tiny_font.render(text, True, TEXT_WHITE)
-                self.screen.blit(surf, (panel_x+12, y_offset+28 + i*20))
-                pygame.draw.rect(self.screen, color, (panel_x+110, y_offset+28 + i*20, 20, 14), border_radius=2)
+                self.screen.blit(surf, (panel_x+35, y_offset+38 + i*24))
+                
+                # Enhanced color swatch with border and shadow
+                swatch_x = panel_x + INFO_PANEL_WIDTH - 60
+                swatch_y = y_offset + 38 + i*24
+                swatch_size = 18
+                
+                # Shadow
+                shadow_rect = pygame.Rect(swatch_x + 1, swatch_y + 1, swatch_size, swatch_size)
+                pygame.draw.rect(self.screen, (0, 0, 0, 100), shadow_rect, border_radius=3)
+                
+                # Color swatch with border
+                swatch_rect = pygame.Rect(swatch_x, swatch_y, swatch_size, swatch_size)
+                pygame.draw.rect(self.screen, color, swatch_rect, border_radius=3)
+                pygame.draw.rect(self.screen, (60, 65, 90), swatch_rect, width=1, border_radius=3)
+                
+                # Inner highlight
+                highlight_rect = pygame.Rect(swatch_x + 2, swatch_y + 2, swatch_size - 4, 4)
+                highlight_surf = pygame.Surface((swatch_size - 4, 4), pygame.SRCALPHA)
+                highlight_surf.fill((255, 255, 255, 60))
+                self.screen.blit(highlight_surf, (swatch_x + 2, swatch_y + 2))
         
         # Game over overlay
         if self.game_over:
@@ -1776,47 +2476,61 @@ class MazeRunner:
         self.screen.blit(shadow_overlay, shadow_rect)
         self.screen.blit(text_surf, text_rect)
     
-    def draw_loading_screen(self):
-        """Draw loading screen when restarting"""
-        if not self.restarting:
+    def draw_pause_overlay(self):
+        """Draw pause overlay when game is paused"""
+        if not self.paused:
             return
         
         # Semi-transparent overlay
         overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 220))
+        overlay.fill((0, 0, 0, 180))
         self.screen.blit(overlay, (0, 0))
         
-        # Loading card
-        loading_width = 500
-        loading_height = 200
-        card_x = (WINDOW_WIDTH - loading_width) // 2
-        card_y = (WINDOW_HEIGHT - loading_height) // 2
+        # Pause card
+        pause_width = 400
+        pause_height = 180
+        card_x = (WINDOW_WIDTH - pause_width) // 2
+        card_y = (WINDOW_HEIGHT - pause_height) // 2
         
-        self.draw_rounded_rect(self.screen, (card_x, card_y, loading_width, loading_height), 
+        self.draw_rounded_rect(self.screen, (card_x, card_y, pause_width, pause_height), 
                               CARD_BG, 16, 3, ACCENT)
         
-        # Loading text with pulsing animation
-        pulse = self.anim_manager.pulse(0.7, 1.0)
-        loading_text = "Restarting Game..."
-        loading_surf = self.title_font.render(loading_text, True, ACCENT_LIGHT)
-        loading_rect = loading_surf.get_rect(center=(WINDOW_WIDTH // 2, card_y + 70))
+        # Pause text with pulsing animation
+        pulse = self.anim_manager.pulse(0.9, 1.0)
+        pause_text = "PAUSED"
+        pause_surf = self.title_font.render(pause_text, True, WARNING)
+        pause_rect = pause_surf.get_rect(center=(WINDOW_WIDTH // 2, card_y + 60))
         
         # Add simple shadow/glow effect
-        shadow_surf = self.title_font.render(loading_text, True, (0, 0, 0, 100))
-        shadow_rect = shadow_surf.get_rect(center=(WINDOW_WIDTH // 2 + 2, card_y + 72))
+        shadow_surf = self.title_font.render(pause_text, True, (0, 0, 0, 100))
+        shadow_rect = shadow_surf.get_rect(center=(WINDOW_WIDTH // 2 + 2, card_y + 62))
         # Draw shadow with alpha
         shadow_overlay = pygame.Surface((shadow_surf.get_width(), shadow_surf.get_height()), pygame.SRCALPHA)
         shadow_overlay.fill((0, 0, 0, 100))
         shadow_overlay.blit(shadow_surf, (0, 0))
         self.screen.blit(shadow_overlay, shadow_rect)
         
-        self.screen.blit(loading_surf, loading_rect)
+        # Apply pulse scaling
+        if pulse != 1.0:
+            pause_surf = pygame.transform.smoothscale(pause_surf, 
+                                                     (int(pause_surf.get_width() * pulse), 
+                                                      int(pause_surf.get_height() * pulse)))
+            pause_rect = pause_surf.get_rect(center=(WINDOW_WIDTH // 2, card_y + 60))
         
-        # Animated loading dots
-        dots_text = "Loading" + "." * (int(self.anim_manager.time * 2) % 4)
-        dots_surf = self.body_font.render(dots_text, True, TEXT_GRAY)
-        dots_rect = dots_surf.get_rect(center=(WINDOW_WIDTH // 2, card_y + 130))
-        self.screen.blit(dots_surf, dots_rect)
+        self.screen.blit(pause_surf, pause_rect)
+        
+        # Instruction text
+        instruction_text = "Press ESC to resume"
+        instruction_surf = self.body_font.render(instruction_text, True, TEXT_GRAY)
+        instruction_rect = instruction_surf.get_rect(center=(WINDOW_WIDTH // 2, card_y + 120))
+        self.screen.blit(instruction_surf, instruction_rect)
+    
+    def draw_loading_screen(self):
+        """Draw loading screen when restarting"""
+        if not self.restarting:
+            return
+        
+        render_loading_overlay(self.screen, self.anim_manager.time)
     
     def run(self):
         """Main game loop"""
@@ -1831,63 +2545,77 @@ class MazeRunner:
             
             self.clock.tick(60)
             
-            # Update animations
+            # Update animations (always update for visual effects)
             self.anim_manager.update(dt)
             
-            # Update countdown for AI Duel Mode
-            if self.mode == GameMode.AI_DUEL:
+            # Update countdown for AI Duel Mode (only when not paused)
+            if self.mode == GameMode.AI_DUEL and not self.paused:
                 self.update_countdown(current_time)
             
             # Handle events
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
+                if event.type == pygame.VIDEORESIZE:
+                    self._handle_window_resize(event.w, event.h)
+                    continue
                 
                 # Mouse click control
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:  # Left mouse button
-                        mouse_x, mouse_y = event.pos
-                        # If the return-to-menu button was clicked, exit to menu
-                        # Return-to-menu button removed; clicks here will be handled as grid clicks below.
+                        if not self.paused:  # Only allow movement when not paused
+                            mouse_x, mouse_y = self._normalize_point(event.pos)
+                            # If the return-to-menu button was clicked, exit to menu
+                            # Return-to-menu button removed; clicks here will be handled as grid clicks below.
 
-                        # Check if click is within the grid area
-                        grid_start_x = 10
-                        grid_start_y = 10
-                        grid_width = GRID_SIZE * CELL_SIZE
-                        grid_height = GRID_SIZE * CELL_SIZE
+                            # Check if click is within the grid area
+                            grid_start_x = GRID_LEFT_PADDING
+                            grid_start_y = GRID_TOP_PADDING
+                            grid_width = GRID_SIZE * CELL_SIZE
+                            grid_height = GRID_SIZE * CELL_SIZE
 
-                        if (grid_start_x <= mouse_x < grid_start_x + grid_width and
-                            grid_start_y <= mouse_y < grid_start_y + grid_height):
-                            # Calculate which cell was clicked
-                            cell_j = (mouse_x - grid_start_x) // CELL_SIZE
-                            cell_i = (mouse_y - grid_start_y) // CELL_SIZE
+                            if (grid_start_x <= mouse_x < grid_start_x + grid_width and
+                                grid_start_y <= mouse_y < grid_start_y + grid_height):
+                                # Calculate which cell was clicked
+                                cell_j = int((mouse_x - grid_start_x) // CELL_SIZE)
+                                cell_i = int((mouse_y - grid_start_y) // CELL_SIZE)
 
-                            if 0 <= cell_i < GRID_SIZE and 0 <= cell_j < GRID_SIZE:
-                                target_pos = (cell_i, cell_j)
+                                if 0 <= cell_i < GRID_SIZE and 0 <= cell_j < GRID_SIZE:
+                                    target_pos = (cell_i, cell_j)
 
-                                # Check if target is valid (not lava)
-                                if self.grid[cell_i][cell_j] != TerrainType.LAVA:
-                                    # Calculate path to target
-                                    path_result = self.a_star(tuple(self.player_pos), target_pos, "manhattan")
+                                    # Check if target is valid (not lava)
+                                    if self.grid[cell_i][cell_j] != TerrainType.LAVA:
+                                        # Calculate path to target
+                                        path_result = self.a_star(tuple(self.player_pos), target_pos, "manhattan")
 
-                                    if path_result.path and len(path_result.path) > 1:
-                                        # Move one step toward the target
-                                        next_step = path_result.path[1]
-                                        dx = next_step[0] - self.player_pos[0]
-                                        dy = next_step[1] - self.player_pos[1]
-                                        self.move_player(dx, dy)
+                                        if path_result.path and len(path_result.path) > 1:
+                                            # Move one step toward the target
+                                            next_step = path_result.path[1]
+                                            dx = next_step[0] - self.player_pos[0]
+                                            dy = next_step[1] - self.player_pos[1]
+                                            self.move_player(dx, dy)
                     
                 if event.type == pygame.KEYDOWN:
-                    if event.key == pygame.K_UP:
-                        self.move_player(-1, 0)
+                    if event.key == pygame.K_ESCAPE:
+                        # Toggle pause
+                        self.paused = not self.paused
+                    elif event.key == pygame.K_F11:
+                        self._toggle_fullscreen()
+                    elif event.key == pygame.K_UP:
+                        if not self.paused:
+                            self.move_player(-1, 0)
                     elif event.key == pygame.K_DOWN:
-                        self.move_player(1, 0)
+                        if not self.paused:
+                            self.move_player(1, 0)
                     elif event.key == pygame.K_LEFT:
-                        self.move_player(0, -1)
+                        if not self.paused:
+                            self.move_player(0, -1)
                     elif event.key == pygame.K_RIGHT:
-                        self.move_player(0, 1)
+                        if not self.paused:
+                            self.move_player(0, 1)
                     elif event.key == pygame.K_SPACE:
-                        self.compute_ai_path()
+                        if not self.paused:
+                            self.compute_ai_path()
                     elif event.key == pygame.K_v:
                         self.show_ai_path = not self.show_ai_path
                     elif event.key == pygame.K_d:
@@ -1924,8 +2652,9 @@ class MazeRunner:
                         global skip_main_menu
                         skip_main_menu = True
                     elif event.key == pygame.K_f:
-                        # Toggle fog of war
-                        self.fog_of_war = not self.fog_of_war
+                        # Toggle fog of war (not available during AI Duel)
+                        if self.mode != GameMode.AI_DUEL:
+                            self.fog_of_war = not self.fog_of_war
                     elif event.key == pygame.K_e:
                         # Toggle energy system
                         self.energy_system = not self.energy_system
@@ -1937,55 +2666,56 @@ class MazeRunner:
                         if self.algorithm_comparison:
                             self.compute_all_algorithms_comparison()
             
-            # Update systems
-            self.update_rewards()
-            
-            # Energy drain
-            if self.energy_system and not self.game_over:
-                self.player_energy = max(0, self.player_energy - self.energy_drain_rate * dt * 60)
-                if self.player_energy <= 0:
-                    self.game_over = True
-                    self.winner = "AI"
-                    self.game_over_reason = "Out of energy"
-            
-            # Dynamic obstacles
-            if self.mode == GameMode.DYNAMIC:
-                self.obstacle_timer += 1
-                if self.obstacle_timer >= self.obstacle_interval:
-                    self.add_dynamic_obstacle()
-                    self.obstacle_timer = 0
-                    
-                    # Check if player is blocked after obstacles are placed
-                    if not self.game_over:
+            # Update systems (only when not paused)
+            if not self.paused:
+                self.update_rewards()
+                
+                # Energy drain
+                if self.energy_system and not self.game_over:
+                    self.player_energy = max(0, self.player_energy - self.energy_drain_rate * dt * 60)
+                    if self.player_energy <= 0:
+                        self.game_over = True
+                        self.winner = "AI"
+                        self.game_over_reason = "Out of energy"
+                
+                # Dynamic obstacles
+                if self.mode == GameMode.DYNAMIC:
+                    self.obstacle_timer += 1
+                    if self.obstacle_timer >= self.obstacle_interval:
+                        self.add_dynamic_obstacle()
+                        self.obstacle_timer = 0
+                        
+                        # Check if player is blocked after obstacles are placed
+                        if not self.game_over:
+                            if self.check_player_blocked():
+                                self.game_over = True
+                                self.winner = "AI"
+                                self.game_over_reason = "Blocked by obstacles - No path to goal"
+                
+                # AI movement (in duel mode) - faster movement
+                # Only move if countdown is not active
+                if self.mode == GameMode.AI_DUEL and not self.game_over and not self.countdown_active:
+                    ai_move_timer += 1
+                    if ai_move_timer >= 15:  # Faster: every 15 frames instead of 30
+                        self.move_ai()
+                        ai_move_timer = 0
+                
+                # Check if player is stuck or blocked (in dynamic mode, check for blocking more frequently)
+                self.stuck_check_timer += 1
+                check_interval = 30 if self.mode == GameMode.DYNAMIC else 60  # Check more frequently in dynamic mode
+                if self.stuck_check_timer >= check_interval:
+                    if self.mode == GameMode.DYNAMIC:
+                        # In dynamic mode, check if completely blocked
                         if self.check_player_blocked():
                             self.game_over = True
                             self.winner = "AI"
                             self.game_over_reason = "Blocked by obstacles - No path to goal"
-            
-            # AI movement (in duel mode) - faster movement
-            # Only move if countdown is not active
-            if self.mode == GameMode.AI_DUEL and not self.game_over and not self.countdown_active:
-                ai_move_timer += 1
-                if ai_move_timer >= 15:  # Faster: every 15 frames instead of 30
-                    self.move_ai()
-                    ai_move_timer = 0
-            
-            # Check if player is stuck or blocked (in dynamic mode, check for blocking more frequently)
-            self.stuck_check_timer += 1
-            check_interval = 30 if self.mode == GameMode.DYNAMIC else 60  # Check more frequently in dynamic mode
-            if self.stuck_check_timer >= check_interval:
-                if self.mode == GameMode.DYNAMIC:
-                    # In dynamic mode, check if completely blocked
-                    if self.check_player_blocked():
+                    elif self.check_player_stuck():
+                        # In other modes, check if stuck
                         self.game_over = True
                         self.winner = "AI"
-                        self.game_over_reason = "Blocked by obstacles - No path to goal"
-                elif self.check_player_stuck():
-                    # In other modes, check if stuck
-                    self.game_over = True
-                    self.winner = "AI"
-                    self.game_over_reason = "Player is stuck"
-                self.stuck_check_timer = 0
+                        self.game_over_reason = "Player is stuck"
+                    self.stuck_check_timer = 0
             
             # Handle restart with loading screen
             if self.restarting:
@@ -2007,7 +2737,7 @@ class MazeRunner:
                 else:
                     self.screen.fill(DARK_BG)
                 self.draw_loading_screen()
-                pygame.display.flip()
+                self._present_frame()
                 continue  # Skip rest of loop while loading
             
             # Draw everything (background or fallback fill)
@@ -2028,7 +2758,10 @@ class MazeRunner:
             # Draw loading screen on top of everything if restarting
             self.draw_loading_screen()
             
-            pygame.display.flip()
+            # Draw pause overlay on top of everything if paused
+            self.draw_pause_overlay()
+            
+            self._present_frame()
         
         # If returning to the menu, keep the display active; otherwise quit pygame
         if not getattr(self, 'return_to_menu', False):
@@ -2036,8 +2769,14 @@ class MazeRunner:
 
 if __name__ == "__main__":
     # Initialize screen first for menu
-    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.RESIZABLE)
+    current_window_size = screen.get_size()
+    current_fullscreen = False
     menu = homescreen.HomeScreen(screen)
+    try:
+        play_loading_transition(screen, 1.0)
+    except Exception:
+        pass
 
     # Main loop: show menu, run game, allow returning to menu
     while True:
@@ -2056,7 +2795,18 @@ if __name__ == "__main__":
         if selected_mode is None:
             break
 
-        game = MazeRunner(selected_mode)
+        try:
+            play_loading_transition(screen, 0.9)
+        except Exception:
+            pass
+
+        duel_variant = "normal"
+        if isinstance(selected_mode, str) and selected_mode.startswith("ai_duel"):
+            if selected_mode.endswith("_blind"):
+                duel_variant = "blind"
+            selected_mode = "ai_duel"
+
+        game = MazeRunner(selected_mode, duel_variant)
         game.run()
 
         # If the game requested a return to menu, loop back; otherwise exit
