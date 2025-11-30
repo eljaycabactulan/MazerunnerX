@@ -301,7 +301,10 @@ class MazeRunner:
         self.obstacle_history = []  # Track obstacle positions for intelligent placement
         
         # Optional Features (Extensions)
+        # Fog of war only available in AI Duel mode
         self.fog_of_war = False
+        if self.mode != GameMode.AI_DUEL:
+            self.fog_of_war = False  # Disable for explore, dynamic, multigoal modes
         # Hint system: available in all modes except AI Duel
         self.hint_active = False
         self.hint_position = None  # Stores the next suggested move (single cell)
@@ -317,7 +320,10 @@ class MazeRunner:
         self.active_rewards = {}  # pos -> (time_remaining, cost_reduction)
         self.multi_agent_mode = False
         self.ai_agents = []  # Multiple AI agents for comparison
+        # Algorithm comparison only available in AI Duel mode
         self.algorithm_comparison = False
+        if self.mode != GameMode.AI_DUEL:
+            self.algorithm_comparison = False  # Disable for explore, dynamic, multigoal modes
         self.comparison_results = {}  # algorithm -> PathfindingResult
 
         # AI duel variants
@@ -1735,7 +1741,11 @@ class MazeRunner:
         else:
             # No AI card
             ratios = (0.32, 0.0, 0.38, 0.30)
-            mins = (130, 0, 150, 130)
+            # Reduced minimum controls height for explore, dynamic, multigoal modes
+            # Need space for ~11 controls (removed Fog of War and Compare): header (65px) + 11 lines (22px each) = 307px
+            # Using 280px minimum + 22px extra = 302px total to show all controls including "H - Hint"
+            # Terrain card needs: header (65px) + 4 lines (22px each) = 153px minimum
+            mins = (130, 0, 280, 153)  # Increased terrain minimum to show all 4 terrain lines
 
         raw_player = int(content_height * ratios[0])
         raw_ai = int(content_height * ratios[1])
@@ -1745,6 +1755,9 @@ class MazeRunner:
         player_height = max(mins[0], raw_player)
         ai_height = max(mins[1], raw_ai) if self.mode == GameMode.AI_DUEL else 0
         controls_height = max(mins[2], raw_controls)
+        # Add extra height for "H - Hint" in non-AI Duel modes (one line = 22 pixels)
+        if self.mode != GameMode.AI_DUEL:
+            controls_height += 22
         terrain_height = max(mins[3], raw_terrain)
 
         # If we overflow content_height due to mins, shrink terrain to fit
@@ -1781,8 +1794,6 @@ class MazeRunner:
             "P - Music",
             "A - Change Algorithm",
             "R - Restart",
-            "F - Fog of War",
-            "C - Compare",
             "ESC - Pause",
             "F11 - Fullscreen"
         ]
@@ -1793,9 +1804,14 @@ class MazeRunner:
         else:
             # Add "D - Debug View" for non-explore modes
             controls.insert(5, "D - Debug View")
-        # Add "H - Hint" for all modes except AI Duel
+        # Add "H - Hint" for all modes except AI Duel (after "R - Restart", which is now at index 7)
         if self.mode != GameMode.AI_DUEL:
+            # After inserting at index 5, "R - Restart" is at index 7, so insert "H - Hint" at index 8
             controls.insert(8, "H - Hint")
+        # Add "F - Fog of War" and "C - Compare" only for AI Duel mode
+        if self.mode == GameMode.AI_DUEL:
+            controls.insert(8, "F - Fog of War")
+            controls.insert(9, "C - Compare")
         next_top = player_rect.bottom + 20
 
         if self.mode == GameMode.AI_DUEL:
@@ -2342,8 +2358,6 @@ class MazeRunner:
             "F11 - Fullscreen"
         ]
 
-        if self.mode == GameMode.AI_DUEL:
-            controls = [ctrl for ctrl in controls if not ctrl.startswith("F -")]
         # Replace "D - Debug View" with "E - Enable Energy Fuel" in explore mode
         if self.mode == GameMode.EXPLORE:
             # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
@@ -2351,9 +2365,14 @@ class MazeRunner:
         else:
             # Add "D - Debug View" for non-explore modes
             controls.insert(5, "D - Debug View")
-        # Add "H - Hint" for all modes except AI Duel
+        # Add "H - Hint" for all modes except AI Duel (after "R - Reset", which is now at index 7)
         if self.mode != GameMode.AI_DUEL:
+            # After inserting at index 5, "R - Reset" is at index 7, so insert "H - Hint" at index 8
             controls.insert(8, "H - Hint")
+        # Add "F - Fog of War" and "C - Compare" only for AI Duel mode
+        if self.mode == GameMode.AI_DUEL:
+            controls.insert(8, "F - Fog of War")
+            controls.insert(9, "C - Compare")
         
         # Calculate available space
         remaining_space = WINDOW_HEIGHT - y_offset - 20
@@ -2774,8 +2793,8 @@ class MazeRunner:
                         global skip_main_menu
                         skip_main_menu = True
                     elif event.key == pygame.K_f:
-                        # Toggle fog of war (not available during AI Duel)
-                        if self.mode != GameMode.AI_DUEL:
+                        # Toggle fog of war (only available in AI Duel mode)
+                        if self.mode == GameMode.AI_DUEL:
                             self.fog_of_war = not self.fog_of_war
                     elif event.key == pygame.K_e:
                         # Toggle energy system (explore mode only)
@@ -2784,10 +2803,11 @@ class MazeRunner:
                             if self.energy_system:
                                 self.player_energy = self.max_energy
                     elif event.key == pygame.K_c:
-                        # Toggle algorithm comparison
-                        self.algorithm_comparison = not self.algorithm_comparison
-                        if self.algorithm_comparison:
-                            self.compute_all_algorithms_comparison()
+                        # Toggle algorithm comparison (only available in AI Duel mode)
+                        if self.mode == GameMode.AI_DUEL:
+                            self.algorithm_comparison = not self.algorithm_comparison
+                            if self.algorithm_comparison:
+                                self.compute_all_algorithms_comparison()
             
             # Update systems (only when not paused)
             if not self.paused:
