@@ -472,14 +472,28 @@ class MazeRunner:
                     continue
                 self.grid[i][j] = self.WALL
 
-        # Step 2: Carve out paths using visit() function
-        self.hasVisited = [(1, 1)]  # Start by visiting the top-left corner
-        self.visit(1, 1)
+        # Step 2: Carve out paths using visit() function - repeat 3 times from start position
+        # All paths originate from start, but traverse through different vertical sections:
+        # Pass 1: Bottom part (higher y values)
+        # Pass 2: Mid part (medium y values)
+        # Pass 3: Top part (lower y values)
+        vertical_sections = [
+            "bottom",  # First pass: traverse through bottom part
+            "mid",     # Second pass: traverse through mid part
+            "top"      # Third pass: traverse through top part
+        ]
+        
+        for section in vertical_sections:
+            # Reset visited list for each carving pass to allow new paths
+            self.hasVisited = [self.start]
+            # Start all paths from the start position
+            if (0 < self.start[0] < GRID_SIZE - 1 and 0 < self.start[1] < GRID_SIZE - 1):
+                self.visit_with_section_bias(self.start[0], self.start[1], section)
 
-        # Step 3: For explore mode, add dead-end paths and narrow the paths
+        # Step 3: For explore mode, add multiple paths to goal and break up continuous walls
         if self.mode == GameMode.EXPLORE:
-            self._add_dead_end_paths()
-            self._narrow_paths()
+            self._add_multiple_paths_to_goal()
+            self._break_up_continuous_walls()  # Break up long wall segments to support multiple paths
 
         # Step 4: Assign terrain types to carved cells (cells that are not WALL)
         for i in range(GRID_SIZE):
@@ -518,24 +532,44 @@ class MazeRunner:
     def visit(self, x, y):
         """"Carve out" empty spaces in the maze at x, y and then
         recursively move to neighboring unvisited spaces. This
-        function backtracks when the mark has reached a dead end."""
+        function backtracks when the mark has reached a dead end.
+        Can traverse already-carved cells to reach new wall areas."""
         self.grid[x][y] = self.EMPTY  # "Carve out" the space at x, y.
 
         while True:
             # Check which neighboring spaces adjacent to
             # the mark have not been visited already:
+            # Allow visiting already-carved cells to reach new wall areas
             unvisitedNeighbors = []
+            wall_neighbors = []  # Prefer wall cells for carving new paths
+            
             if y > 1 and (x, y - 2) not in self.hasVisited:
-                unvisitedNeighbors.append(self.NORTH)
+                if self.grid[x][y - 2] == self.WALL:
+                    wall_neighbors.append(self.NORTH)
+                elif self.grid[x][y - 2] == self.EMPTY:
+                    unvisitedNeighbors.append(self.NORTH)
 
             if y < GRID_SIZE - 2 and (x, y + 2) not in self.hasVisited:
-                unvisitedNeighbors.append(self.SOUTH)
+                if self.grid[x][y + 2] == self.WALL:
+                    wall_neighbors.append(self.SOUTH)
+                elif self.grid[x][y + 2] == self.EMPTY:
+                    unvisitedNeighbors.append(self.SOUTH)
 
             if x > 1 and (x - 2, y) not in self.hasVisited:
-                unvisitedNeighbors.append(self.WEST)
+                if self.grid[x - 2][y] == self.WALL:
+                    wall_neighbors.append(self.WEST)
+                elif self.grid[x - 2][y] == self.EMPTY:
+                    unvisitedNeighbors.append(self.WEST)
 
             if x < GRID_SIZE - 2 and (x + 2, y) not in self.hasVisited:
-                unvisitedNeighbors.append(self.EAST)
+                if self.grid[x + 2][y] == self.WALL:
+                    wall_neighbors.append(self.EAST)
+                elif self.grid[x + 2][y] == self.EMPTY:
+                    unvisitedNeighbors.append(self.EAST)
+            
+            # Prefer wall neighbors (to carve new paths), but allow traversing carved cells if no walls available
+            candidates = wall_neighbors if wall_neighbors else unvisitedNeighbors
+            unvisitedNeighbors = candidates
 
             if len(unvisitedNeighbors) == 0:
                 # BASE CASE
@@ -572,6 +606,109 @@ class MazeRunner:
 
                 self.hasVisited.append((nextX, nextY))  # Mark as visited.
                 self.visit(nextX, nextY)  # Recursively visit this space.
+
+    def visit_with_section_bias(self, x, y, target_section):
+        """"Carve out" empty spaces in the maze at x, y and then
+        recursively move to neighboring unvisited spaces, with bias toward a target vertical section.
+        target_section: 'bottom' (higher y), 'mid' (medium y), or 'top' (lower y)"""
+        self.grid[x][y] = self.EMPTY  # "Carve out" the space at x, y.
+
+        # Define target y range based on section
+        if target_section == "bottom":
+            # Bottom part: prefer higher y values (closer to GRID_SIZE)
+            target_y_min = GRID_SIZE * 2 // 3
+            target_y_max = GRID_SIZE - 2
+        elif target_section == "mid":
+            # Mid part: prefer medium y values
+            target_y_min = GRID_SIZE // 3
+            target_y_max = GRID_SIZE * 2 // 3
+        else:  # top
+            # Top part: prefer lower y values (closer to 0)
+            target_y_min = 1
+            target_y_max = GRID_SIZE // 3
+
+        while True:
+            # Check which neighboring spaces adjacent to
+            # the mark have not been visited already:
+            unvisitedNeighbors = []
+            wall_neighbors = []  # Prefer wall cells for carving new paths
+            preferred_neighbors = []  # Neighbors that move toward target section
+            
+            if y > 1 and (x, y - 2) not in self.hasVisited:
+                if self.grid[x][y - 2] == self.WALL:
+                    wall_neighbors.append((self.NORTH, y - 2))
+                elif self.grid[x][y - 2] == self.EMPTY:
+                    unvisitedNeighbors.append((self.NORTH, y - 2))
+
+            if y < GRID_SIZE - 2 and (x, y + 2) not in self.hasVisited:
+                if self.grid[x][y + 2] == self.WALL:
+                    wall_neighbors.append((self.SOUTH, y + 2))
+                elif self.grid[x][y + 2] == self.EMPTY:
+                    unvisitedNeighbors.append((self.SOUTH, y + 2))
+
+            if x > 1 and (x - 2, y) not in self.hasVisited:
+                if self.grid[x - 2][y] == self.WALL:
+                    wall_neighbors.append((self.WEST, y))
+                elif self.grid[x - 2][y] == self.EMPTY:
+                    unvisitedNeighbors.append((self.WEST, y))
+
+            if x < GRID_SIZE - 2 and (x + 2, y) not in self.hasVisited:
+                if self.grid[x + 2][y] == self.WALL:
+                    wall_neighbors.append((self.EAST, y))
+                elif self.grid[x + 2][y] == self.EMPTY:
+                    unvisitedNeighbors.append((self.EAST, y))
+            
+            # Prefer wall neighbors (to carve new paths), but allow traversing carved cells if no walls available
+            candidates = wall_neighbors if wall_neighbors else unvisitedNeighbors
+            
+            # Filter candidates to prefer those in the target vertical section
+            for direction, next_y in candidates:
+                if target_y_min <= next_y <= target_y_max:
+                    preferred_neighbors.append((direction, next_y))
+            
+            # Use preferred neighbors if available, otherwise use all candidates
+            if preferred_neighbors:
+                # 70% chance to choose from preferred, 30% from all candidates (for some randomness)
+                if random.random() < 0.7:
+                    nextIntersection, _ = random.choice(preferred_neighbors)
+                else:
+                    nextIntersection, _ = random.choice(candidates)
+            else:
+                # No preferred neighbors, choose from all candidates
+                nextIntersection, _ = random.choice(candidates) if candidates else (None, None)
+
+            if len(candidates) == 0 or nextIntersection is None:
+                # BASE CASE
+                # All neighboring spaces have been visited, so this is a
+                # dead end. Backtrack to an earlier space:
+                return
+            else:
+                # RECURSIVE CASE
+                # Move the mark to the chosen neighboring space:
+
+                if nextIntersection == self.NORTH:
+                    nextX = x
+                    nextY = y - 2
+                    if 0 <= x < GRID_SIZE and 0 <= y - 1 < GRID_SIZE:
+                        self.grid[x][y - 1] = self.EMPTY  # Connecting hallway.
+                elif nextIntersection == self.SOUTH:
+                    nextX = x
+                    nextY = y + 2
+                    if 0 <= x < GRID_SIZE and 0 <= y + 1 < GRID_SIZE:
+                        self.grid[x][y + 1] = self.EMPTY  # Connecting hallway.
+                elif nextIntersection == self.WEST:
+                    nextX = x - 2
+                    nextY = y
+                    if 0 <= x - 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
+                        self.grid[x - 1][y] = self.EMPTY  # Connecting hallway.
+                elif nextIntersection == self.EAST:
+                    nextX = x + 2
+                    nextY = y
+                    if 0 <= x + 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
+                        self.grid[x + 1][y] = self.EMPTY  # Connecting hallway.
+
+                self.hasVisited.append((nextX, nextY))  # Mark as visited.
+                self.visit_with_section_bias(nextX, nextY, target_section)  # Recursively visit this space.
 
     def _add_dead_end_paths(self):
         """Add dummy paths that lead to dead ends for explore mode"""
@@ -709,6 +846,663 @@ class MazeRunner:
 
         # All selected cells are already converted to walls in the test above
         # So we're done - the walls are already in place
+
+    def _add_multiple_paths_to_goal(self):
+        """Add multiple alternative paths from start to goal in explore mode.
+        Paths are ensured to be far from each other for better exploration."""
+        # First, verify there's a current path from start to goal
+        try:
+            current_path_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+            if not current_path_result.path or len(current_path_result.path) < 3:
+                # No valid path exists, can't create alternatives
+                return
+            current_path = current_path_result.path
+        except:
+            # Pathfinding failed, can't create alternatives
+            return
+
+        # Track all created paths to ensure they're far from each other
+        created_paths = [set(current_path)]  # Start with the main path
+        min_path_separation = max(4, GRID_SIZE // 8)  # Minimum distance between paths (cells)
+
+        # Create 4-6 alternative paths (increased from 2-4)
+        num_alternative_paths = random.randint(4, 6)
+        paths_created = 0
+        max_attempts = 120  # Increased attempts to find well-separated paths
+
+        # Strategy 1: Create bypass paths between points on the main path
+        for path_num in range(num_alternative_paths):
+            if paths_created >= num_alternative_paths:
+                break
+
+            attempts = 0
+            path_created = False
+
+            while attempts < max_attempts and not path_created:
+                attempts += 1
+
+                # Strategy: Find two points on the current path and create a bypass
+                # Pick a start branch point (earlier in path) and end branch point (later in path)
+                if len(current_path) < 4:
+                    # Path too short to create bypass
+                    break
+
+                # Pick branch points that are far apart and spread across the path
+                # Divide the path into segments and pick from different segments to spread paths out
+                path_segments = max(3, num_alternative_paths)
+                segment_size = len(current_path) // path_segments
+                
+                # Try to pick branch points from different segments to spread paths
+                start_segment = (path_num * 2) % path_segments
+                end_segment = (start_segment + random.randint(2, path_segments - 1)) % path_segments
+                
+                start_idx = random.randint(start_segment * segment_size, 
+                                          min((start_segment + 1) * segment_size - 1, len(current_path) - 1))
+                end_idx = random.randint(end_segment * segment_size, 
+                                        min((end_segment + 1) * segment_size - 1, len(current_path) - 1))
+                
+                # Ensure end is after start
+                if end_idx <= start_idx:
+                    end_idx = min(start_idx + max(3, len(current_path) // 4), len(current_path) - 1)
+                
+                # Ensure minimum distance between branch points
+                min_branch_distance = max(4, len(current_path) // 5)
+                if end_idx - start_idx < min_branch_distance:
+                    if end_idx + min_branch_distance < len(current_path):
+                        end_idx = start_idx + min_branch_distance
+                    elif start_idx - min_branch_distance >= 0:
+                        start_idx = end_idx - min_branch_distance
+                    else:
+                        # Can't create a good bypass, try next attempt
+                        continue
+
+                branch_start = current_path[start_idx]
+                branch_end = current_path[end_idx]
+
+                # Create a new path between these two points
+                # Use A* to find a path, but allow it to go through walls (we'll carve them)
+                # We'll create a direct-ish route with some randomness
+
+                # Calculate direction from branch_start to branch_end
+                dx = branch_end[0] - branch_start[0]
+                dy = branch_end[1] - branch_start[1]
+
+                # Create a winding path with some randomness, but prefer directions away from existing paths
+                alternative_path = [branch_start]
+                current_pos = branch_start
+
+                # Use a combination of direct movement and random exploration
+                steps_taken = 0
+                max_steps = abs(dx) + abs(dy) + random.randint(3, 10)  # Allow more steps for winding away from paths
+
+                while steps_taken < max_steps and current_pos != branch_end:
+                    # Calculate remaining distance
+                    remaining_dx = branch_end[0] - current_pos[0]
+                    remaining_dy = branch_end[1] - current_pos[1]
+
+                    # Prefer moving towards goal, but add some randomness
+                    possible_moves = []
+                    if remaining_dx > 0:
+                        possible_moves.append((1, 0))  # East
+                    elif remaining_dx < 0:
+                        possible_moves.append((-1, 0))  # West
+                    if remaining_dy > 0:
+                        possible_moves.append((0, 1))  # South
+                    elif remaining_dy < 0:
+                        possible_moves.append((0, -1))  # North
+
+                    # Add perpendicular moves for winding (40% chance, increased for more separation)
+                    if random.random() < 0.4:
+                        if remaining_dx != 0:
+                            possible_moves.extend([(0, 1), (0, -1)])
+                        if remaining_dy != 0:
+                            possible_moves.extend([(1, 0), (-1, 0)])
+                    
+                    # Prefer moves that take us away from existing paths
+                    if len(created_paths) > 0 and random.random() < 0.5:
+                        scored_moves = []
+                        for move in possible_moves:
+                            test_pos = (current_pos[0] + move[0], current_pos[1] + move[1])
+                            # Calculate average distance to all existing paths
+                            avg_dist = 0
+                            count = 0
+                            for existing_path_set in created_paths:
+                                min_dist = self._min_distance_between_paths({test_pos}, existing_path_set)
+                                avg_dist += min_dist
+                                count += 1
+                            if count > 0:
+                                avg_dist /= count
+                            # Prefer moves that are far from existing paths
+                            scored_moves.append((avg_dist, move))
+                        
+                        if scored_moves:
+                            # Sort by distance (prefer farther moves)
+                            scored_moves.sort(reverse=True, key=lambda x: x[0])
+                            # Choose from top 50% of moves (those farthest from existing paths)
+                            top_moves = scored_moves[:max(1, len(scored_moves) // 2)]
+                            possible_moves = [move for _, move in top_moves]
+
+                    if not possible_moves:
+                        break
+
+                    # Choose a move
+                    move = random.choice(possible_moves)
+                    next_pos = (current_pos[0] + move[0], current_pos[1] + move[1])
+
+                    # Check bounds
+                    if (0 <= next_pos[0] < GRID_SIZE and 0 <= next_pos[1] < GRID_SIZE and
+                        next_pos != self.start and next_pos != self.goal and
+                        next_pos not in alternative_path):  # Avoid loops
+                        alternative_path.append(next_pos)
+                        current_pos = next_pos
+                        steps_taken += 1
+                    else:
+                        # Hit boundary or invalid position, try to get back on track
+                        if len(alternative_path) > 1:
+                            alternative_path.pop()
+                            if alternative_path:
+                                current_pos = alternative_path[-1]
+                        break
+
+                # If we got close to branch_end, add it
+                if current_pos != branch_end:
+                    # Try to connect directly if close
+                    if abs(current_pos[0] - branch_end[0]) + abs(current_pos[1] - branch_end[1]) <= 2:
+                        # Add intermediate steps if needed
+                        temp_pos = current_pos
+                        while temp_pos != branch_end:
+                            if temp_pos[0] < branch_end[0]:
+                                temp_pos = (temp_pos[0] + 1, temp_pos[1])
+                            elif temp_pos[0] > branch_end[0]:
+                                temp_pos = (temp_pos[0] - 1, temp_pos[1])
+                            elif temp_pos[1] < branch_end[1]:
+                                temp_pos = (temp_pos[0], temp_pos[1] + 1)
+                            elif temp_pos[1] > branch_end[1]:
+                                temp_pos = (temp_pos[0], temp_pos[1] - 1)
+                            else:
+                                break
+                            if temp_pos not in alternative_path:
+                                alternative_path.append(temp_pos)
+                    else:
+                        # Too far, this path didn't work
+                        continue
+
+                # Check if this path is far enough from existing paths
+                alternative_path_set = set(alternative_path)
+                is_far_enough = True
+                
+                for existing_path_set in created_paths:
+                    min_distance = self._min_distance_between_paths(alternative_path_set, existing_path_set)
+                    if min_distance < min_path_separation:
+                        is_far_enough = False
+                        break
+                
+                if not is_far_enough:
+                    # Path is too close to an existing path, try again
+                    continue
+
+                # Carve out the alternative path (convert walls to passable terrain)
+                # Also carve out adjacent walls to create wider corridors
+                cells_to_carve = alternative_path[1:-1]  # Exclude start and end (already passable)
+                original_terrain = {}
+
+                # Save original terrain and carve the path itself
+                for pos in cells_to_carve:
+                    if 0 <= pos[0] < GRID_SIZE and 0 <= pos[1] < GRID_SIZE:
+                        original_terrain[pos] = self.grid[pos[0]][pos[1]]
+                        self.grid[pos[0]][pos[1]] = self.EMPTY
+                
+                # Also carve out walls adjacent to the path to create wider corridors (walls give way)
+                adjacent_cells_to_carve = set()
+                for pos in alternative_path:
+                    x, y = pos[0], pos[1]
+                    # Check all 4 adjacent cells
+                    for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+                        adj_x, adj_y = x + dx, y + dy
+                        if (0 <= adj_x < GRID_SIZE and 0 <= adj_y < GRID_SIZE and
+                            (adj_x, adj_y) != self.start and (adj_x, adj_y) != self.goal and
+                            (adj_x, adj_y) not in alternative_path):
+                            # Only carve if it's a wall (LAVA) - make walls give way
+                            if self.grid[adj_x][adj_y] == self.WALL:
+                                adjacent_cells_to_carve.add((adj_x, adj_y))
+                
+                # Carve out adjacent walls (with some randomness - not all adjacent walls)
+                # This creates wider corridors while maintaining some structure
+                for adj_pos in adjacent_cells_to_carve:
+                    # 60% chance to carve each adjacent wall cell
+                    if random.random() < 0.6:
+                        adj_x, adj_y = adj_pos[0], adj_pos[1]
+                        if adj_pos not in original_terrain:
+                            original_terrain[adj_pos] = self.grid[adj_x][adj_y]
+                        self.grid[adj_x][adj_y] = self.EMPTY
+
+                # Verify a path still exists (or was created)
+                try:
+                    test_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+                    if test_result.path and len(test_result.path) > 0:
+                        # Path is valid, keep the changes
+                        path_created = True
+                        paths_created += 1
+                        # Update current_path for next iteration
+                        current_path = test_result.path
+                        # Add this path to created paths
+                        created_paths.append(alternative_path_set)
+                    else:
+                        # Path blocked, revert
+                        for pos, terrain in original_terrain.items():
+                            self.grid[pos[0]][pos[1]] = terrain
+                except:
+                    # Pathfinding failed, revert
+                    for pos, terrain in original_terrain.items():
+                        self.grid[pos[0]][pos[1]] = terrain
+
+        # Strategy 2: Create direct paths from start or to goal
+        # Try to create 1-2 additional paths that branch early from start or connect late to goal
+        additional_paths = random.randint(1, 2)
+        for _ in range(additional_paths):
+            if paths_created >= num_alternative_paths + additional_paths:
+                break
+
+            attempts = 0
+            path_created = False
+
+            while attempts < 30 and not path_created:
+                attempts += 1
+
+                # Choose strategy: branch from start (50%) or connect to goal (50%)
+                branch_from_start = random.random() < 0.5
+
+                if branch_from_start:
+                    # Create a path that branches early from start
+                    if len(current_path) < 5:
+                        break
+                    # Pick a point 3-6 steps from start
+                    branch_point_idx = random.randint(3, min(6, len(current_path) - 1))
+                    branch_point = current_path[branch_point_idx]
+                    
+                    # Find a nearby wall cell to create an alternative route
+                    directions = [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)]
+                    random.shuffle(directions)
+                    
+                    alternative_path = [self.start]
+                    current_pos = self.start
+                    
+                    # Try to create a path that goes around the branch point
+                    for dx, dy in directions[:4]:  # Try first 4 directions
+                        next_pos = (current_pos[0] + dx, current_pos[1] + dy)
+                        if (0 <= next_pos[0] < GRID_SIZE and 0 <= next_pos[1] < GRID_SIZE and
+                            next_pos != self.start and next_pos != self.goal):
+                            # Check if we can create a path from here to branch_point
+                            try:
+                                # Try to find a path using A* but allow going through walls
+                                test_path = self._create_path_through_walls(current_pos, branch_point)
+                                if test_path and len(test_path) > 2:
+                                    alternative_path = test_path
+                                    path_created = True
+                                    break
+                            except:
+                                continue
+                else:
+                    # Create a path that connects late to goal
+                    if len(current_path) < 5:
+                        break
+                    # Pick a point 3-6 steps before goal
+                    branch_point_idx = random.randint(max(0, len(current_path) - 7), len(current_path) - 4)
+                    branch_point = current_path[branch_point_idx]
+                    
+                    # Try to create a path from branch_point to goal
+                    try:
+                        test_path = self._create_path_through_walls(branch_point, self.goal)
+                        if test_path and len(test_path) > 2:
+                            alternative_path = test_path
+                            path_created = True
+                    except:
+                        continue
+
+                if path_created:
+                    # Check if this path is far enough from existing paths
+                    alternative_path_set = set(alternative_path)
+                    is_far_enough = True
+                    
+                    for existing_path_set in created_paths:
+                        min_distance = self._min_distance_between_paths(alternative_path_set, existing_path_set)
+                        if min_distance < min_path_separation:
+                            is_far_enough = False
+                            break
+                    
+                    if not is_far_enough:
+                        # Path is too close to an existing path, try again
+                        path_created = False
+                        continue
+                    
+                    # Carve out the alternative path and adjacent walls
+                    cells_to_carve = alternative_path[1:-1] if len(alternative_path) > 2 else alternative_path[1:]
+                    original_terrain = {}
+
+                    # Save original terrain and carve the path itself
+                    for pos in cells_to_carve:
+                        if 0 <= pos[0] < GRID_SIZE and 0 <= pos[1] < GRID_SIZE:
+                            original_terrain[pos] = self.grid[pos[0]][pos[1]]
+                            self.grid[pos[0]][pos[1]] = self.EMPTY
+                    
+                    # Also carve out walls adjacent to the path to create wider corridors
+                    adjacent_cells_to_carve = set()
+                    for pos in alternative_path:
+                        x, y = pos[0], pos[1]
+                        # Check all 4 adjacent cells
+                        for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+                            adj_x, adj_y = x + dx, y + dy
+                            if (0 <= adj_x < GRID_SIZE and 0 <= adj_y < GRID_SIZE and
+                                (adj_x, adj_y) != self.start and (adj_x, adj_y) != self.goal and
+                                (adj_x, adj_y) not in alternative_path):
+                                # Only carve if it's a wall (LAVA) - make walls give way
+                                if self.grid[adj_x][adj_y] == self.WALL:
+                                    adjacent_cells_to_carve.add((adj_x, adj_y))
+                    
+                    # Carve out adjacent walls (with some randomness - not all adjacent walls)
+                    for adj_pos in adjacent_cells_to_carve:
+                        # 60% chance to carve each adjacent wall cell
+                        if random.random() < 0.6:
+                            adj_x, adj_y = adj_pos[0], adj_pos[1]
+                            if adj_pos not in original_terrain:
+                                original_terrain[adj_pos] = self.grid[adj_x][adj_y]
+                            self.grid[adj_x][adj_y] = self.EMPTY
+
+                    # Verify a path still exists
+                    try:
+                        test_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+                        if test_result.path and len(test_result.path) > 0:
+                            paths_created += 1
+                            current_path = test_result.path
+                            # Add this path to created paths
+                            created_paths.append(alternative_path_set)
+                        else:
+                            # Revert
+                            for pos, terrain in original_terrain.items():
+                                self.grid[pos[0]][pos[1]] = terrain
+                            path_created = False
+                    except:
+                        # Revert
+                        for pos, terrain in original_terrain.items():
+                            self.grid[pos[0]][pos[1]] = terrain
+                        path_created = False
+        
+        # Post-processing: Ensure walls give way at path connections and intersections
+        if paths_created > 0:
+            self._clear_walls_at_path_connections(created_paths)
+
+    def _clear_walls_at_path_connections(self, path_sets):
+        """Remove walls at points where paths connect or intersect to ensure smooth transitions"""
+        # Find all cells that are on multiple paths or adjacent to path connections
+        all_path_cells = set()
+        for path_set in path_sets:
+            all_path_cells.update(path_set)
+        
+        # For each path cell, check if it's near another path (connection point)
+        # and clear walls around it
+        for path_set in path_sets:
+            for pos in path_set:
+                x, y = pos[0], pos[1]
+                # Check if this cell is near another path (within 2 cells)
+                is_connection_point = False
+                for other_path_set in path_sets:
+                    if other_path_set == path_set:
+                        continue
+                    for other_pos in other_path_set:
+                        dist = abs(x - other_pos[0]) + abs(y - other_pos[1])
+                        if dist <= 2:
+                            is_connection_point = True
+                            break
+                    if is_connection_point:
+                        break
+                
+                # If this is a connection point, clear walls around it more aggressively
+                if is_connection_point:
+                    for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)]:
+                        adj_x, adj_y = x + dx, y + dy
+                        if (0 <= adj_x < GRID_SIZE and 0 <= adj_y < GRID_SIZE and
+                            (adj_x, adj_y) != self.start and (adj_x, adj_y) != self.goal and
+                            (adj_x, adj_y) not in all_path_cells):
+                            # Clear walls at connection points (80% chance)
+                            if self.grid[adj_x][adj_y] == self.WALL and random.random() < 0.8:
+                                self.grid[adj_x][adj_y] = self.EMPTY
+
+    def _break_up_continuous_walls(self):
+        """Break up long continuous wall segments to support multiple paths.
+        Creates gaps in walls that are too long, allowing paths to pass through."""
+        min_wall_length = 4  # Minimum length of wall segment to break up (reduced to break more walls)
+        gap_probability = 0.5  # Probability of creating a gap in a long wall (increased)
+        max_gaps_per_wall = 2  # Maximum number of gaps to create in a single wall segment
+        
+        # Break up horizontal wall segments
+        for i in range(GRID_SIZE):
+            wall_start = None
+            wall_length = 0
+            
+            for j in range(GRID_SIZE):
+                pos = (i, j)
+                if pos == self.start or pos == self.goal or pos in self.checkpoints:
+                    # Reset wall tracking at special cells
+                    if wall_start is not None and wall_length >= min_wall_length:
+                        # Create gaps in this wall segment
+                        num_gaps = min(max_gaps_per_wall, max(1, wall_length // 4))
+                        gap_positions = []
+                        for gap_num in range(num_gaps):
+                            if random.random() < gap_probability:
+                                gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
+                                gap_pos = wall_start + gap_offset
+                                if 0 <= gap_pos < GRID_SIZE:
+                                    gap_cell = (i, gap_pos)
+                                    if gap_cell != self.start and gap_cell != self.goal:
+                                        gap_positions.append(gap_pos)
+                        for gap_pos in gap_positions:
+                            self.grid[i][gap_pos] = self.EMPTY
+                    wall_start = None
+                    wall_length = 0
+                    continue
+                
+                if self.grid[i][j] == self.WALL:
+                    if wall_start is None:
+                        wall_start = j
+                        wall_length = 1
+                    else:
+                        wall_length += 1
+                else:
+                    # Hit a non-wall cell, check if we need to break up the previous wall
+                    if wall_start is not None and wall_length >= min_wall_length:
+                        # Create gaps in this wall segment (can create multiple gaps for long walls)
+                        num_gaps = min(max_gaps_per_wall, max(1, wall_length // 4))
+                        gap_positions = []
+                        for gap_num in range(num_gaps):
+                            if random.random() < gap_probability:
+                                # Distribute gaps evenly across the wall segment
+                                gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
+                                gap_pos = wall_start + gap_offset
+                                if 0 <= gap_pos < GRID_SIZE:
+                                    gap_cell = (i, gap_pos)
+                                    if gap_cell != self.start and gap_cell != self.goal:
+                                        gap_positions.append(gap_pos)
+                        
+                        # Create the gaps
+                        for gap_pos in gap_positions:
+                            self.grid[i][gap_pos] = self.EMPTY
+                    wall_start = None
+                    wall_length = 0
+            
+            # Check wall at end of row
+            if wall_start is not None and wall_length >= min_wall_length:
+                num_gaps = min(max_gaps_per_wall, max(1, wall_length // 4))
+                gap_positions = []
+                for gap_num in range(num_gaps):
+                    if random.random() < gap_probability:
+                        gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
+                        gap_pos = wall_start + gap_offset
+                        if 0 <= gap_pos < GRID_SIZE:
+                            gap_cell = (i, gap_pos)
+                            if gap_cell != self.start and gap_cell != self.goal:
+                                gap_positions.append(gap_pos)
+                for gap_pos in gap_positions:
+                    self.grid[i][gap_pos] = self.EMPTY
+        
+        # Break up vertical wall segments
+        for j in range(GRID_SIZE):
+            wall_start = None
+            wall_length = 0
+            
+            for i in range(GRID_SIZE):
+                pos = (i, j)
+                if pos == self.start or pos == self.goal or pos in self.checkpoints:
+                    # Reset wall tracking at special cells
+                    if wall_start is not None and wall_length >= min_wall_length:
+                        # Create gaps in this wall segment
+                        num_gaps = min(max_gaps_per_wall, max(1, wall_length // 4))
+                        gap_positions = []
+                        for gap_num in range(num_gaps):
+                            if random.random() < gap_probability:
+                                gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
+                                gap_pos = wall_start + gap_offset
+                                if 0 <= gap_pos < GRID_SIZE:
+                                    gap_cell = (gap_pos, j)
+                                    if gap_cell != self.start and gap_cell != self.goal:
+                                        gap_positions.append(gap_pos)
+                        for gap_pos in gap_positions:
+                            self.grid[gap_pos][j] = self.EMPTY
+                    wall_start = None
+                    wall_length = 0
+                    continue
+                
+                if self.grid[i][j] == self.WALL:
+                    if wall_start is None:
+                        wall_start = i
+                        wall_length = 1
+                    else:
+                        wall_length += 1
+                else:
+                    # Hit a non-wall cell, check if we need to break up the previous wall
+                    if wall_start is not None and wall_length >= min_wall_length:
+                        # Create gaps in this wall segment (can create multiple gaps for long walls)
+                        num_gaps = min(max_gaps_per_wall, max(1, wall_length // 4))
+                        gap_positions = []
+                        for gap_num in range(num_gaps):
+                            if random.random() < gap_probability:
+                                # Distribute gaps evenly across the wall segment
+                                gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
+                                gap_pos = wall_start + gap_offset
+                                if 0 <= gap_pos < GRID_SIZE:
+                                    gap_cell = (gap_pos, j)
+                                    if gap_cell != self.start and gap_cell != self.goal:
+                                        gap_positions.append(gap_pos)
+                        
+                        # Create the gaps
+                        for gap_pos in gap_positions:
+                            self.grid[gap_pos][j] = self.EMPTY
+                    wall_start = None
+                    wall_length = 0
+            
+            # Check wall at end of column
+            if wall_start is not None and wall_length >= min_wall_length:
+                num_gaps = min(max_gaps_per_wall, max(1, wall_length // 4))
+                gap_positions = []
+                for gap_num in range(num_gaps):
+                    if random.random() < gap_probability:
+                        gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
+                        gap_pos = wall_start + gap_offset
+                        if 0 <= gap_pos < GRID_SIZE:
+                            gap_cell = (gap_pos, j)
+                            if gap_cell != self.start and gap_cell != self.goal:
+                                gap_positions.append(gap_pos)
+                for gap_pos in gap_positions:
+                    self.grid[gap_pos][j] = self.EMPTY
+        
+        # Verify path still exists after breaking up walls
+        try:
+            path_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+            if not path_result.path or len(path_result.path) == 0:
+                # If we broke the path, try to restore connectivity
+                # This shouldn't happen often, but be safe
+                pass
+        except:
+            pass
+
+    def _min_distance_between_paths(self, path1_set, path2_set):
+        """Calculate the minimum Manhattan distance between any two cells in two paths"""
+        if not path1_set or not path2_set:
+            return float('inf')
+        
+        min_dist = float('inf')
+        for pos1 in path1_set:
+            for pos2 in path2_set:
+                dist = abs(pos1[0] - pos2[0]) + abs(pos1[1] - pos2[1])
+                if dist < min_dist:
+                    min_dist = dist
+                    if min_dist == 0:  # Paths overlap, can't get closer
+                        return 0
+        return min_dist
+
+    def _create_path_through_walls(self, start, end):
+        """Helper method to create a path between two points, allowing it to go through walls"""
+        path = [start]
+        current_pos = start
+        
+        max_steps = abs(end[0] - start[0]) + abs(end[1] - start[1]) + random.randint(3, 10)
+        steps_taken = 0
+        
+        while steps_taken < max_steps and current_pos != end:
+            dx = end[0] - current_pos[0]
+            dy = end[1] - current_pos[1]
+            
+            # Prefer moving towards end
+            possible_moves = []
+            if dx > 0:
+                possible_moves.append((1, 0))
+            elif dx < 0:
+                possible_moves.append((-1, 0))
+            if dy > 0:
+                possible_moves.append((0, 1))
+            elif dy < 0:
+                possible_moves.append((0, -1))
+            
+            # Add some randomness (20% chance)
+            if random.random() < 0.2:
+                possible_moves.extend([(0, 1), (0, -1), (1, 0), (-1, 0)])
+            
+            if not possible_moves:
+                break
+            
+            move = random.choice(possible_moves)
+            next_pos = (current_pos[0] + move[0], current_pos[1] + move[1])
+            
+            if (0 <= next_pos[0] < GRID_SIZE and 0 <= next_pos[1] < GRID_SIZE and
+                next_pos != self.start and next_pos != self.goal and
+                next_pos not in path):
+                path.append(next_pos)
+                current_pos = next_pos
+                steps_taken += 1
+            else:
+                break
+        
+        # If close to end, connect directly
+        if current_pos != end:
+            if abs(current_pos[0] - end[0]) + abs(current_pos[1] - end[1]) <= 3:
+                temp_pos = current_pos
+                while temp_pos != end:
+                    if temp_pos[0] < end[0]:
+                        temp_pos = (temp_pos[0] + 1, temp_pos[1])
+                    elif temp_pos[0] > end[0]:
+                        temp_pos = (temp_pos[0] - 1, temp_pos[1])
+                    elif temp_pos[1] < end[1]:
+                        temp_pos = (temp_pos[0], temp_pos[1] + 1)
+                    elif temp_pos[1] > end[1]:
+                        temp_pos = (temp_pos[0], temp_pos[1] - 1)
+                    else:
+                        break
+                    if temp_pos not in path:
+                        path.append(temp_pos)
+                return path if path[-1] == end else None
+            else:
+                return None
+        
+        return path if path[-1] == end else None
 
     def init_dynamic_maze(self):
         """Initialize maze for dynamic mode with guaranteed path and initial walls.
