@@ -280,7 +280,11 @@ class MazeRunner:
         self.cost_so_far = {}  # Store g-values for visualization
         
         # Algorithm selection
-        self.algorithm = Algorithm.ASTAR_MANHATTAN
+        # In multigoal mode, only use MULTI_GOAL algorithm
+        if self.mode == GameMode.MULTI_GOAL:
+            self.algorithm = Algorithm.MULTI_GOAL
+        else:
+            self.algorithm = Algorithm.ASTAR_MANHATTAN
         self.pathfinding_result = None
         
         # Game mode for Explore
@@ -311,7 +315,9 @@ class MazeRunner:
         # Energy system: only available in explore mode, max 50
         self.energy_system = False
         if self.mode == GameMode.EXPLORE:
-            self.max_energy = 50.0
+            self.max_energy = 75.0
+        elif self.mode == GameMode.MULTI_GOAL:
+            self.max_energy = 75.0
         else:
             self.max_energy = 100.0
         self.player_energy = self.max_energy
@@ -883,9 +889,9 @@ class MazeRunner:
                 terrain_cost = self.get_terrain_cost((new_x, new_y))
                 self.player_cost += terrain_cost
                 
-                # Energy system (explore mode only)
-                if self.energy_system and self.mode == GameMode.EXPLORE:
-                    energy_cost = terrain_cost  # Use full path cost in explore mode
+                # Energy system (explore and multigoal modes)
+                if self.energy_system and (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL):
+                    energy_cost = terrain_cost  # Use full path cost
                     if self.player_energy < energy_cost:
                         return  # Can't move without energy
                     self.player_energy -= energy_cost
@@ -1775,15 +1781,15 @@ class MazeRunner:
         # Only show checkpoints if not in explore mode
         if self.mode != GameMode.EXPLORE:
             player_lines.append(f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}")
-        # Energy only shown in explore mode
-        if self.mode == GameMode.EXPLORE and self.energy_system:
+        # Energy shown in explore and multigoal modes
+        if (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL) and self.energy_system:
             player_lines.append(f"Energy: {self.player_energy:.1f}/{self.max_energy:.0f}")
         if self.mode == GameMode.AI_DUEL:
             player_lines.append(f"Duel: {'Blind' if self.blind_duel else 'Normal'}")
         self._draw_side_card(player_rect, "PLAYER STATS", player_lines, (188, 104, 48))
         
-        # Draw energy bar in explore mode
-        if self.mode == GameMode.EXPLORE and self.energy_system:
+        # Draw energy bar in explore and multigoal modes
+        if (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL) and self.energy_system:
             self._draw_energy_bar(player_rect, player_lines)
 
         controls = [
@@ -1792,13 +1798,15 @@ class MazeRunner:
             "SPACE - Compute Path",
             "V - Toggle Path",
             "P - Music",
-            "A - Change Algorithm",
             "R - Restart",
             "ESC - Pause",
             "F11 - Fullscreen"
         ]
-        # Replace "D - Debug View" with "E - Enable Energy Fuel" in explore mode
-        if self.mode == GameMode.EXPLORE:
+        # Add "A - Change Algorithm" only for non-multigoal modes
+        if self.mode != GameMode.MULTI_GOAL:
+            controls.insert(5, "A - Change Algorithm")
+        # Add "E - Enable Energy Fuel" in explore and multigoal modes
+        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
             # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
             controls.insert(5, "E - Enable Energy Fuel")
         else:
@@ -2352,14 +2360,16 @@ class MazeRunner:
             "SPACE - Compute Path",
             "V - Toggle Path",
             "P - Music",
-            "A - Algorithm",
             "R - Reset",
             "ESC - Pause",
             "F11 - Fullscreen"
         ]
+        # Add "A - Algorithm" only for non-multigoal modes
+        if self.mode != GameMode.MULTI_GOAL:
+            controls.insert(5, "A - Algorithm")
 
-        # Replace "D - Debug View" with "E - Enable Energy Fuel" in explore mode
-        if self.mode == GameMode.EXPLORE:
+        # Add "E - Enable Energy Fuel" in explore and multigoal modes
+        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
             # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
             controls.insert(5, "E - Enable Energy Fuel")
         else:
@@ -2763,28 +2773,30 @@ class MazeRunner:
                             else:
                                 self.hint_position = None
                     elif event.key == pygame.K_a:
-                        # Cycle through algorithms (excluding MULTI_GOAL)
-                        algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
-                        current_idx = algorithms.index(self.algorithm) if self.algorithm in algorithms else 0
-                        self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
-                        if self.show_ai_path or self.mode == GameMode.AI_DUEL:
-                            self.compute_ai_path()
-                        # Recalculate hint if active
-                        if self.hint_active and self.mode != GameMode.AI_DUEL:
-                            if self.algorithm == Algorithm.DIJKSTRA:
-                                result = self.dijkstra(tuple(self.player_pos), self.goal)
-                            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
-                            elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                                result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
-                            else:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                            if result.path and len(result.path) > 1:
-                                self.hint_position = result.path[1]
-                            else:
-                                self.hint_position = None
+                        # Cycle through algorithms (not available in multigoal mode)
+                        if self.mode != GameMode.MULTI_GOAL:
+                            # Cycle through algorithms (excluding MULTI_GOAL)
+                            algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
+                            current_idx = algorithms.index(self.algorithm) if self.algorithm in algorithms else 0
+                            self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
+                            if self.show_ai_path or self.mode == GameMode.AI_DUEL:
+                                self.compute_ai_path()
+                            # Recalculate hint if active
+                            if self.hint_active and self.mode != GameMode.AI_DUEL:
+                                if self.algorithm == Algorithm.DIJKSTRA:
+                                    result = self.dijkstra(tuple(self.player_pos), self.goal)
+                                elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
+                                elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                                    result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
+                                else:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                if result.path and len(result.path) > 1:
+                                    self.hint_position = result.path[1]
+                                else:
+                                    self.hint_position = None
                     elif event.key == pygame.K_r:
                         # Start restart process with loading screen, then return to home screen
                         self.restarting = True
@@ -2797,8 +2809,8 @@ class MazeRunner:
                         if self.mode == GameMode.AI_DUEL:
                             self.fog_of_war = not self.fog_of_war
                     elif event.key == pygame.K_e:
-                        # Toggle energy system (explore mode only)
-                        if self.mode == GameMode.EXPLORE:
+                        # Toggle energy system (explore and multigoal modes)
+                        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
                             self.energy_system = not self.energy_system
                             if self.energy_system:
                                 self.player_energy = self.max_energy
@@ -2813,8 +2825,9 @@ class MazeRunner:
             if not self.paused:
                 self.update_rewards()
                 
-                # Energy drain (only for non-explore modes)
-                if self.energy_system and not self.game_over and self.mode != GameMode.EXPLORE:
+                # Energy drain (only for non-explore and non-multigoal modes)
+                # In explore and multigoal modes, energy only decreases when player moves (based on terrain cost)
+                if self.energy_system and not self.game_over and self.mode != GameMode.EXPLORE and self.mode != GameMode.MULTI_GOAL:
                     self.player_energy = max(0, self.player_energy - self.energy_drain_rate * dt * 60)
                     if self.player_energy <= 0:
                         self.game_over = True
