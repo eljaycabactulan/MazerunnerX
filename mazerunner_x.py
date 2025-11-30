@@ -241,7 +241,6 @@ class MazeRunner:
 
         # Initialize fonts
         self._init_fonts()
-
         # Load or generate background
         try:
             bg_path = os.path.join('assets', 'background.png')
@@ -273,11 +272,6 @@ class MazeRunner:
         self.ai_cost = 0
         self.ai_trail = [tuple(self.ai_pos)]
         
-
-        self.hasVisited = []
-        self.EMPTY = TerrainType.GRASS  # Cells carved by visit() will be GRASS initially
-        self.WALL = TerrainType.LAVA
-
         # AI visualization
         self.explored_nodes = set()
         self.frontier_nodes = set()
@@ -286,7 +280,11 @@ class MazeRunner:
         self.cost_so_far = {}  # Store g-values for visualization
         
         # Algorithm selection
-        self.algorithm = Algorithm.ASTAR_MANHATTAN
+        # In multigoal mode, only use MULTI_GOAL algorithm
+        if self.mode == GameMode.MULTI_GOAL:
+            self.algorithm = Algorithm.MULTI_GOAL
+        else:
+            self.algorithm = Algorithm.ASTAR_MANHATTAN
         self.pathfinding_result = None
         
         # Game mode for Explore
@@ -306,10 +304,6 @@ class MazeRunner:
         self.obstacle_interval = 60  # frames - very frequent obstacles for extreme difficulty (1 second at 60fps)
         self.obstacle_history = []  # Track obstacle positions for intelligent placement
         
-        # Dynamic wall changes (for dynamic mode)
-        self.wall_change_timer = 0
-        self.wall_change_interval = 30  # frames - walls change every 0.5 seconds at 60fps
-        
         # Optional Features (Extensions)
         # Fog of war only available in AI Duel mode
         self.fog_of_war = False
@@ -321,7 +315,9 @@ class MazeRunner:
         # Energy system: only available in explore mode, max 50
         self.energy_system = False
         if self.mode == GameMode.EXPLORE:
-            self.max_energy = 50.0
+            self.max_energy = 75.0
+        elif self.mode == GameMode.MULTI_GOAL:
+            self.max_energy = 75.0
         else:
             self.max_energy = 100.0
         self.player_energy = self.max_energy
@@ -361,17 +357,9 @@ class MazeRunner:
         self.countdown_duration = 4.0  # Total countdown: 3, 2, 1, Go (1 second each)
         self.countdown_phase = None  # Will be 3, 2, 1, or "Go"
         
-        # Maze generation parameters (must be defined before init_maze())
-        self.HEIGHT = 19 # Height of the maze (must be odd).
-        self.WIDTH = 39 # Width of the maze (must be odd).
-        self.NORTH, self.SOUTH, self.EAST, self.WEST = 'n', 's', 'e', 'w'
-        
         # Initialize maze
-        if self.mode == GameMode.DYNAMIC:
-            self.init_dynamic_maze()
-        else:
-            self.init_maze()
-
+        self.init_maze()
+        
         # Compute initial AI path if needed
         if self.mode == GameMode.AI_DUEL:
             self.compute_ai_path()
@@ -462,38 +450,22 @@ class MazeRunner:
     
     def init_maze(self):
         """Initialize maze with intelligent terrain distribution"""
-        # Step 1: Initialize all cells to WALL (LAVA)
         for i in range(GRID_SIZE):
             for j in range(GRID_SIZE):
                 if (i, j) == self.start or (i, j) == self.goal:
                     continue
-                self.grid[i][j] = self.WALL
-        
-        # Step 2: Carve out paths using visit() function
-        self.hasVisited = [(1, 1)]  # Start by visiting the top-left corner
-        self.visit(1, 1)
-        
-        # Step 3: For explore mode, add dead-end paths and narrow the paths
-        if self.mode == GameMode.EXPLORE:
-            self._add_dead_end_paths()
-            self._narrow_paths()
-        
-        # Step 4: Assign terrain types to carved cells (cells that are not WALL)
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
-                if (i, j) == self.start or (i, j) == self.goal:
-                    continue
-                # Only assign terrain to cells that were carved (not WALL)
-                if self.grid[i][j] != self.WALL:
-                    rand = random.random()
-                    if rand < 0.55:
-                        self.grid[i][j] = TerrainType.GRASS
-                    elif rand < 0.75:
-                        self.grid[i][j] = TerrainType.WATER
-                    elif rand < 0.88:
-                        self.grid[i][j] = TerrainType.MUD
-                    else:
-                        self.grid[i][j] = TerrainType.GRASS
+                    
+                rand = random.random()
+                if rand < 0.55:
+                    self.grid[i][j] = TerrainType.GRASS
+                elif rand < 0.75:
+                    self.grid[i][j] = TerrainType.WATER
+                elif rand < 0.88:
+                    self.grid[i][j] = TerrainType.MUD
+                elif rand < 0.93:
+                    self.grid[i][j] = TerrainType.LAVA
+                else:
+                    self.grid[i][j] = TerrainType.GRASS
         
         # Add checkpoints in strategic locations (not in explore mode)
         self.checkpoints = []
@@ -511,283 +483,7 @@ class MazeRunner:
                             self.checkpoints.append((x, y))
                             break
                     attempts += 1
-    
-    def _add_dead_end_paths(self):
-        """Add dummy paths that lead to dead ends for explore mode"""
-        # Find all passable cells (cells that are not walls)
-        passable_cells = []
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
-                if (i, j) != self.start and (i, j) != self.goal:
-                    if self.grid[i][j] != self.WALL:
-                        passable_cells.append((i, j))
-        
-        if len(passable_cells) == 0:
-            return
-        
-        # Create 5-10 dead-end paths
-        num_dead_ends = random.randint(5, 10)
-        dead_ends_created = 0
-        attempts = 0
-        max_attempts = num_dead_ends * 20
-        
-        while dead_ends_created < num_dead_ends and attempts < max_attempts:
-            attempts += 1
-            
-            # Pick a random passable cell as the starting point for a dead-end branch
-            if not passable_cells:
-                break
-            
-            branch_start = random.choice(passable_cells)
-            x, y = branch_start
-            
-            # Check if this cell has a wall neighbor we can extend into
-            # Try to find a direction where we can create a dead-end path
-            directions = [(0, 1), (1, 0), (0, -1), (-1, 0)]
-            random.shuffle(directions)
-            
-            path_created = False
-            for dx, dy in directions:
-                # Check if we can extend in this direction
-                # We'll create a path 3-6 cells long
-                path_length = random.randint(3, 6)
-                can_create = True
-                path_cells = []
-                
-                # Check if all cells in the path are walls (so we can carve them)
-                for step in range(1, path_length + 1):
-                    nx, ny = x + dx * step, y + dy * step
-                    if not (0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE):
-                        can_create = False
-                        break
-                    if (nx, ny) == self.start or (nx, ny) == self.goal:
-                        can_create = False
-                        break
-                    # For the first cell, it should be adjacent to a passable cell
-                    if step == 1:
-                        # Check if this cell is a wall (we'll carve it)
-                        if self.grid[nx][ny] != self.WALL:
-                            can_create = False
-                            break
-                    else:
-                        # Subsequent cells should be walls
-                        if self.grid[nx][ny] != self.WALL:
-                            can_create = False
-                            break
-                    path_cells.append((nx, ny))
-                
-                if can_create and len(path_cells) > 0:
-                    # Carve out the dead-end path
-                    for px, py in path_cells:
-                        self.grid[px][py] = self.EMPTY
-                    path_created = True
-                    dead_ends_created += 1
-                    break
-            
-            if not path_created:
-                continue
-    
-    def _narrow_paths(self):
-        """Add walls to narrow paths in explore mode by blocking some cells"""
-        # Find all passable cells
-        passable_cells = []
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
-                if (i, j) != self.start and (i, j) != self.goal:
-                    if self.grid[i][j] != self.WALL:
-                        passable_cells.append((i, j))
-        
-        if len(passable_cells) == 0:
-            return
-        
-        # Calculate how many cells to convert to walls (about 15-25% of passable cells)
-        num_to_narrow = int(len(passable_cells) * random.uniform(0.15, 0.25))
-        
-        # Get the path from start to goal to ensure we don't block it
-        try:
-            path_result = self.a_star(tuple(self.start), self.goal, "manhattan")
-            critical_path = set(path_result.path) if path_result.path else set()
-        except:
-            critical_path = set()
-        
-        # Randomly select cells to convert to walls, avoiding critical path
-        cells_to_narrow = []
-        attempts = 0
-        max_attempts = num_to_narrow * 10
-        
-        while len(cells_to_narrow) < num_to_narrow and attempts < max_attempts:
-            attempts += 1
-            cell = random.choice(passable_cells)
-            
-            # Don't block critical path cells
-            if cell in critical_path:
-                continue
-            
-            # Don't block cells adjacent to start or goal
-            if (abs(cell[0] - self.start[0]) + abs(cell[1] - self.start[1]) <= 1 or
-                abs(cell[0] - self.goal[0]) + abs(cell[1] - self.goal[1]) <= 1):
-                continue
-            
-            # Check if blocking this cell would disconnect the maze
-            # Temporarily block it and check if path still exists
-            original_terrain = self.grid[cell[0]][cell[1]]
-            self.grid[cell[0]][cell[1]] = self.WALL
-            
-            # Verify path still exists
-            try:
-                test_result = self.a_star(tuple(self.start), self.goal, "manhattan")
-                if test_result.path and len(test_result.path) > 0:
-                    # Path still exists, this cell is safe to block
-                    cells_to_narrow.append(cell)
-                else:
-                    # Would block path, revert
-                    self.grid[cell[0]][cell[1]] = original_terrain
-            except:
-                # If pathfinding fails, revert
-                self.grid[cell[0]][cell[1]] = original_terrain
-        
-        # All selected cells are already converted to walls in the test above
-        # So we're done - the walls are already in place
-    
-    def init_dynamic_maze(self):
-        """Initialize maze for dynamic mode with guaranteed path and initial walls.
-        Creates a winding maze path instead of a direct obvious path."""
-        # Step 1: Initialize all cells to WALL (LAVA) - start with walls everywhere
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
-                if (i, j) == self.start or (i, j) == self.goal:
-                    continue
-                self.grid[i][j] = self.WALL
-        
-        # Step 2: Create a winding maze path using visit() function (like regular maze)
-        # This creates a complex maze structure, not a direct path
-        self.hasVisited = [(1, 1)]  # Start by visiting the top-left corner
-        self.visit(1, 1)
-        
-        # Step 3: Verify a path exists from start to goal
-        result = self.a_star(tuple(self.start), self.goal, "manhattan")
-        if not result.path or len(result.path) == 0:
-            # If no path exists after maze generation, create a minimal winding path
-            # Use a more indirect approach - create path in segments with turns
-            self._create_winding_path()
-        
-        # Step 4: Add more walls to reach target wall density (50% of cells)
-        # Get the current path to avoid blocking it
-        path_result = self.a_star(tuple(self.start), self.goal, "manhattan")
-        current_path = set(path_result.path) if path_result.path else set()
-        
-        # Count current walls
-        current_wall_count = 0
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
-                if self.grid[i][j] == TerrainType.LAVA:
-                    current_wall_count += 1
-        
-        # Target: 50% of cells as walls
-        target_walls = (GRID_SIZE * GRID_SIZE) // 2
-        walls_needed = max(0, target_walls - current_wall_count)
-        
-        # Add walls to random cells not on the path
-        wall_count = 0
-        attempts = 0
-        max_attempts = walls_needed * 10
-        
-        while wall_count < walls_needed and attempts < max_attempts:
-            attempts += 1
-            x = random.randint(0, GRID_SIZE - 1)
-            y = random.randint(0, GRID_SIZE - 1)
-            pos = (x, y)
-            
-            if (pos not in current_path and 
-                pos != self.start and pos != self.goal and
-                self.grid[x][y] != TerrainType.LAVA):
-                # Temporarily add wall and verify path still exists
-                original = self.grid[x][y]
-                self.grid[x][y] = TerrainType.LAVA
-                
-                # Verify path still exists
-                test_result = self.a_star(tuple(self.start), self.goal, "manhattan")
-                if test_result.path and len(test_result.path) > 0:
-                    # Path exists, keep the wall
-                    wall_count += 1
-                    current_path = set(test_result.path)  # Update path
-                else:
-                    # Would block path, revert
-                    self.grid[x][y] = original
-        
-        # Add checkpoints in strategic locations (not in explore mode or dynamic mode)
-        self.checkpoints = []
-        if self.mode != GameMode.EXPLORE and self.mode != GameMode.DYNAMIC:
-            if self.mode == GameMode.MULTI_GOAL:
-                num_checkpoints = 3
-            else:
-                num_checkpoints = 2
-            
-            for _ in range(num_checkpoints):
-                attempts = 0
-                while attempts < 50:
-                    x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
-                    if (x, y) != self.start and (x, y) != self.goal:
-                        # Verify checkpoint is reachable
-                        checkpoint_result = self.a_star(tuple(self.start), (x, y), "manhattan")
-                        if checkpoint_result.path and len(checkpoint_result.path) > 0:
-                            if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
-                                self.checkpoints.append((x, y))
-                                break
-                    attempts += 1
-    
-    def _create_winding_path(self):
-        """Create a winding path from start to goal (not direct)"""
-        # Create a path with multiple turns to make it less obvious
-        start_x, start_y = self.start[0], self.start[1]
-        goal_x, goal_y = self.goal[0], self.goal[1]
-        
-        # Ensure start and goal are passable
-        self.grid[start_x][start_y] = TerrainType.GRASS
-        self.grid[goal_x][goal_y] = TerrainType.GRASS
-        
-        # Create a winding path with intermediate waypoints
-        # Use 2-3 waypoints to create a non-direct path
-        waypoints = []
-        
-        # Calculate midpoints with some randomness
-        mid_x1 = (start_x + goal_x) // 2 + random.randint(-3, 3)
-        mid_y1 = start_y + random.randint(-2, 2)
-        mid_x2 = goal_x + random.randint(-2, 2)
-        mid_y2 = (start_y + goal_y) // 2 + random.randint(-3, 3)
-        
-        # Clamp waypoints to grid bounds
-        mid_x1 = max(1, min(GRID_SIZE - 2, mid_x1))
-        mid_y1 = max(1, min(GRID_SIZE - 2, mid_y1))
-        mid_x2 = max(1, min(GRID_SIZE - 2, mid_x2))
-        mid_y2 = max(1, min(GRID_SIZE - 2, mid_y2))
-        
-        waypoints = [(mid_x1, mid_y1), (mid_x2, mid_y2)]
-        
-        # Create path segments: start -> waypoint1 -> waypoint2 -> goal
-        path_points = [(start_x, start_y)] + waypoints + [(goal_x, goal_y)]
-        
-        # Connect each segment
-        for i in range(len(path_points) - 1):
-            x1, y1 = path_points[i]
-            x2, y2 = path_points[i + 1]
-            
-            # Create path with some randomness (not perfectly straight)
-            # Horizontal segment
-            start_x_seg, end_x_seg = min(x1, x2), max(x1, x2)
-            for x in range(start_x_seg, end_x_seg + 1):
-                if 0 <= x < GRID_SIZE and 0 <= y1 < GRID_SIZE:
-                    if (x, y1) != self.start and (x, y1) != self.goal:
-                        self.grid[x][y1] = TerrainType.GRASS
-            
-            # Vertical segment
-            start_y_seg, end_y_seg = min(y1, y2), max(y1, y2)
-            for y in range(start_y_seg, end_y_seg + 1):
-                if 0 <= x2 < GRID_SIZE and 0 <= y < GRID_SIZE:
-                    if (x2, y) != self.start and (x2, y) != self.goal:
-                        self.grid[x2][y] = TerrainType.GRASS
-        
-    
+
     def get_neighbors(self, pos: Tuple[int, int]) -> List[Tuple[int, int]]:
         """Get valid neighbors for a position"""
         x, y = pos
@@ -798,66 +494,7 @@ class MazeRunner:
                 if self.grid[nx][ny] != TerrainType.LAVA:
                     neighbors.append((nx, ny))
         return neighbors
-
-    def visit(self, x, y):
-        """"Carve out" empty spaces in the maze at x, y and then
-        recursively move to neighboring unvisited spaces. This
-        function backtracks when the mark has reached a dead end."""
-        self.grid[x][y] = self.EMPTY # "Carve out" the space at x, y.
-        
-
-        while True:
-            # Check which neighboring spaces adjacent to
-            # the mark have not been visited already:
-            unvisitedNeighbors = []
-            if y > 1 and (x, y - 2) not in self.hasVisited:
-                unvisitedNeighbors.append(self.NORTH)
-
-            if y < GRID_SIZE - 2 and (x, y + 2) not in self.hasVisited:
-                unvisitedNeighbors.append(self.SOUTH)
-
-            if x > 1 and (x - 2, y) not in self.hasVisited:
-                unvisitedNeighbors.append(self.WEST)
-
-            if x < GRID_SIZE - 2 and (x + 2, y) not in self.hasVisited:
-                unvisitedNeighbors.append(self.EAST)
-
-            if len(unvisitedNeighbors) == 0:
-                # BASE CASE
-                # All neighboring spaces have been visited, so this is a
-                # dead end. Backtrack to an earlier space:
-                return
-            else:
-                # RECURSIVE CASE
-                # Randomly pick an unvisited neighbor to visit:
-                nextIntersection = random.choice(unvisitedNeighbors)
-
-                # Move the mark to an unvisited neighboring space:
-
-                if nextIntersection == self.NORTH:
-                    nextX = x
-                    nextY = y - 2
-                    if 0 <= x < GRID_SIZE and 0 <= y - 1 < GRID_SIZE:
-                        self.grid[x][y - 1] = self.EMPTY # Connecting hallway.
-                elif nextIntersection == self.SOUTH:
-                    nextX = x
-                    nextY = y + 2
-                    if 0 <= x < GRID_SIZE and 0 <= y + 1 < GRID_SIZE:
-                        self.grid[x][y + 1] = self.EMPTY # Connecting hallway.
-                elif nextIntersection == self.WEST:
-                    nextX = x - 2
-                    nextY = y
-                    if 0 <= x - 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
-                        self.grid[x - 1][y] = self.EMPTY # Connecting hallway.
-                elif nextIntersection == self.EAST:
-                    nextX = x + 2
-                    nextY = y
-                    if 0 <= x + 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
-                        self.grid[x + 1][y] = self.EMPTY # Connecting hallway.
-
-                self.hasVisited.append((nextX, nextY)) # Mark as visited.
-                self.visit(nextX, nextY) # Recursively visit this space.
-
+    
     def get_terrain_cost(self, pos: Tuple[int, int]) -> float:
         """Get terrain cost at position, accounting for rewards"""
         base_cost = self.grid[pos[0]][pos[1]].value
@@ -1252,9 +889,9 @@ class MazeRunner:
                 terrain_cost = self.get_terrain_cost((new_x, new_y))
                 self.player_cost += terrain_cost
                 
-                # Energy system (explore mode only)
-                if self.energy_system and self.mode == GameMode.EXPLORE:
-                    energy_cost = terrain_cost  # Use full path cost in explore mode
+                # Energy system (explore and multigoal modes)
+                if self.energy_system and (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL):
+                    energy_cost = terrain_cost  # Use full path cost
                     if self.player_energy < energy_cost:
                         return  # Can't move without energy
                     self.player_energy -= energy_cost
@@ -1350,17 +987,10 @@ class MazeRunner:
         path_end_idx = min(len(player_path) - 1, path_start_idx + 7)  # Block up to 7 steps ahead
         
         # Get candidate positions from the player's path
-        player_pos_tuple = tuple(self.player_pos)
         candidate_positions = []
         for idx in range(path_start_idx, path_end_idx):
             if idx < len(player_path):
                 pos = player_path[idx]
-                # Check distance from player - must be at least 1 cell away (distance >= 2)
-                distance_from_player = abs(pos[0] - player_pos_tuple[0]) + abs(pos[1] - player_pos_tuple[1])
-                if distance_from_player <= 1:
-                    # Too close to player, skip this position
-                    continue
-                
                 # Only consider positions that aren't already obstacles
                 if (self.grid[pos[0]][pos[1]] != TerrainType.LAVA and 
                     pos != self.start and pos != self.goal and 
@@ -1374,12 +1004,6 @@ class MazeRunner:
         # Place obstacles on the most critical path positions
         for idx, pos in candidate_positions[:max_obstacles]:
             x, y = pos[0], pos[1]
-            
-            # Check distance from player - walls must be at least 1 cell away
-            distance_from_player = abs(x - tuple(self.player_pos)[0]) + abs(y - tuple(self.player_pos)[1])
-            if distance_from_player <= 1:
-                # Too close to player, skip this position
-                continue
             
             # Verify this won't completely block all paths (leave some hope)
             # Temporarily place obstacle to test
@@ -1445,13 +1069,6 @@ class MazeRunner:
             # Place obstacles near the path to force detours - can place on mud too for more difficulty
             for pos in list(adjacent_positions)[:max_obstacles - obstacles_added]:
                 x, y = pos[0], pos[1]
-                
-                # Check distance from player - walls must be at least 1 cell away (distance >= 2)
-                distance_from_player = abs(x - tuple(self.player_pos)[0]) + abs(y - tuple(self.player_pos)[1])
-                if distance_from_player <= 1:
-                    # Too close to player, skip this position
-                    continue
-                
                 # Can place on grass, water, or mud (more aggressive)
                 if (self.grid[x][y] == TerrainType.GRASS or 
                     self.grid[x][y] == TerrainType.WATER or 
@@ -1465,245 +1082,6 @@ class MazeRunner:
                     
                     if obstacles_added >= max_obstacles:
                         break
-    
-    def update_dynamic_walls(self):
-        """Update walls in dynamic mode: walls appear and disappear.
-        Path dynamically changes as walls block and unblock different routes.
-        Ensures walls are at least one cell away from player and path to goal always exists."""
-        if self.mode != GameMode.DYNAMIC:
-            return
-        
-        # Get player position for distance checking
-        player_pos = tuple(self.player_pos)
-        
-        # Verify there's currently a path to the goal
-        try:
-            current_path_result = self.a_star(player_pos, self.goal, "manhattan")
-            if not current_path_result.path or len(current_path_result.path) == 0:
-                # No path exists - clear walls around player and goal to create path
-                self._emergency_clear_path()
-                return
-        except Exception:
-            # If pathfinding fails, don't make changes
-            return
-        
-        current_path = set(current_path_result.path)
-        current_path_length = len(current_path_result.path)
-        
-        # Get all LAVA cells (walls) and all non-LAVA cells
-        lava_cells = []
-        safe_non_lava_cells = []  # Cells that can be converted to walls (not near player)
-        path_cells = []  # Cells on current path (can be blocked if alternative path exists)
-        
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
-                pos = (i, j)
-                if pos == self.start or pos == self.goal or pos in self.checkpoints:
-                    continue
-                
-                # Calculate Manhattan distance from player
-                distance_from_player = abs(i - player_pos[0]) + abs(j - player_pos[1])
-                # Must be at least 1 cell away (distance > 1)
-                is_too_close = distance_from_player <= 1
-                
-                if self.grid[i][j] == TerrainType.LAVA:
-                    lava_cells.append(pos)
-                else:
-                    # Can convert to wall if not too close to player
-                    if not is_too_close:
-                        if pos in current_path:
-                            # This cell is on the current path - can block it if alternative exists
-                            path_cells.append(pos)
-                        else:
-                            # Not on current path - safe to convert
-                            safe_non_lava_cells.append(pos)
-        
-        # Balance: make walls appear and disappear (2-4 each for visible changes)
-        num_walls_to_remove = random.randint(2, 4)
-        num_walls_to_add = random.randint(2, 4)
-        changes_made = []
-        
-        # Step 1: Make walls DISAPPEAR (convert LAVA to other terrain)
-        # This always helps create more paths, so it's generally safe
-        walls_removed = 0
-        if len(lava_cells) > 0:
-            for _ in range(min(num_walls_to_remove, len(lava_cells))):
-                if not lava_cells:
-                    break
-                
-                pos = random.choice(lava_cells)
-                lava_cells.remove(pos)
-                x, y = pos[0], pos[1]
-                
-                # Save original terrain
-                original_terrain = self.grid[x][y]
-                
-                # Convert to random terrain type (wall disappears)
-                rand = random.random()
-                if rand < 0.4:
-                    self.grid[x][y] = TerrainType.GRASS
-                elif rand < 0.7:
-                    self.grid[x][y] = TerrainType.WATER
-                else:
-                    self.grid[x][y] = TerrainType.MUD
-                
-                # Verify path still exists after this change
-                result = self.a_star(player_pos, self.goal, "manhattan")
-                if result.path and len(result.path) > 0:
-                    # Valid change - wall disappeared successfully
-                    changes_made.append((x, y, original_terrain, self.grid[x][y]))
-                    walls_removed += 1
-                    # Update current path for next checks
-                    current_path = set(result.path)
-                else:
-                    # Revert change (shouldn't happen when removing walls, but be safe)
-                    self.grid[x][y] = original_terrain
-        
-        # Step 2: Make walls APPEAR (convert non-LAVA to LAVA)
-        # Allow blocking cells on current path to force path changes (if alternative exists)
-        # Add walls ONE AT A TIME and verify path after each
-        walls_added = 0
-        
-        # Combine all candidates: prioritize path cells to force path changes
-        # 30% chance to try blocking path cells first (to change the path)
-        all_candidates = []
-        if len(path_cells) > 0 and random.random() < 0.3:
-            # Try to block path cells to force path change
-            for pos in path_cells:
-                distance = abs(pos[0] - player_pos[0]) + abs(pos[1] - player_pos[1])
-                if distance > 1:  # Must be at least 1 cell away
-                    all_candidates.append(('path', pos))
-        
-        # Add non-path cells as candidates
-        for pos in safe_non_lava_cells:
-            distance = abs(pos[0] - player_pos[0]) + abs(pos[1] - player_pos[1])
-            if distance > 1:  # Must be at least 1 cell away
-                all_candidates.append(('non-path', pos))
-        
-        # Shuffle to mix path and non-path cells
-        random.shuffle(all_candidates)
-        
-        # Add walls one at a time and verify path after each
-        if len(all_candidates) > 0:
-            max_attempts = min(num_walls_to_add, len(all_candidates))
-            
-            for attempt in range(max_attempts):
-                if not all_candidates:
-                    break
-                
-                cell_type, pos = all_candidates.pop(0)
-                x, y = pos[0], pos[1]
-                
-                # Final check: ensure this cell is at least 1 cell away from player
-                distance = abs(x - player_pos[0]) + abs(y - player_pos[1])
-                if distance <= 1:
-                    # Too close to player, skip this cell
-                    continue
-                
-                # Save original terrain
-                original_terrain = self.grid[x][y]
-                
-                # Convert to LAVA (wall appears)
-                self.grid[x][y] = TerrainType.LAVA
-                
-                # CRITICAL: Verify path still exists after this change
-                result = self.a_star(player_pos, self.goal, "manhattan")
-                if result.path and len(result.path) > 0:
-                    # Check if path changed (if we blocked a path cell, path should be different)
-                    new_path_length = len(result.path)
-                    path_changed = (cell_type == 'path' and 
-                                   (set(result.path) != current_path or 
-                                    new_path_length != current_path_length))
-                    
-                    # Allow path changes, but limit how much longer the new path can be
-                    # If blocking a path cell, allow up to 2x longer path
-                    # If blocking non-path cell, allow any length (shouldn't change much)
-                    max_allowed_length = current_path_length * 2 if cell_type == 'path' else current_path_length * 3
-                    
-                    if new_path_length <= max_allowed_length:
-                        # Valid change - wall appeared and path still exists (may have changed)
-                        changes_made.append((x, y, original_terrain, TerrainType.LAVA))
-                        walls_added += 1
-                        # Update current path for next checks
-                        current_path = set(result.path)
-                        current_path_length = new_path_length
-                        
-                        # Remove any cells on the new path from remaining candidates
-                        all_candidates = [(t, p) for t, p in all_candidates if p not in current_path]
-                    else:
-                        # New path is too long, revert
-                        self.grid[x][y] = original_terrain
-                else:
-                    # This change would block the player - REVERT IMMEDIATELY
-                    self.grid[x][y] = original_terrain
-                    # Continue trying other cells
-                    continue
-        
-        # FINAL VERIFICATION: ensure there's still a path after all changes
-        if len(changes_made) > 0:
-            # Separate changes by type (wall additions vs removals)
-            wall_additions = [(x, y, orig, new) for x, y, orig, new in changes_made if new == TerrainType.LAVA]
-            
-            # Only do final check if we added walls (removing walls should never block)
-            if len(wall_additions) > 0:
-                final_path_result = self.a_star(player_pos, self.goal, "manhattan")
-                if not final_path_result.path or len(final_path_result.path) == 0:
-                    # CRITICAL: Path was blocked by wall additions - revert only the additions
-                    for x, y, original, _ in wall_additions:
-                        self.grid[x][y] = original
-                    
-                    # Double-check after revert
-                    verify_result = self.a_star(player_pos, self.goal, "manhattan")
-                    if not verify_result.path or len(verify_result.path) == 0:
-                        # Still no path - emergency: clear walls around player to create path
-                        self._emergency_clear_path()
-            
-            # Update AI path if needed
-            if self.show_ai_path:
-                self.compute_ai_path()
-    
-    def _emergency_clear_path(self):
-        """Emergency function to clear walls around player and goal to ensure connectivity."""
-        # Clear walls in a radius around player (at least 2 cells radius)
-        player_x, player_y = self.player_pos[0], self.player_pos[1]
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                nx, ny = player_x + dx, player_y + dy
-                if 0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE:
-                    if (nx, ny) != self.start and (nx, ny) != self.goal:
-                        if self.grid[nx][ny] == TerrainType.LAVA:
-                            self.grid[nx][ny] = TerrainType.GRASS
-        
-        # Clear walls in a radius around goal
-        goal_x, goal_y = self.goal[0], self.goal[1]
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                nx, ny = goal_x + dx, goal_y + dy
-                if 0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE:
-                    if (nx, ny) != self.start and (nx, ny) != self.goal:
-                        if self.grid[nx][ny] == TerrainType.LAVA:
-                            self.grid[nx][ny] = TerrainType.GRASS
-        
-        # Create a direct corridor if still no path
-        result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-        if not result.path or len(result.path) == 0:
-            # Create direct horizontal then vertical path
-            player_x, player_y = self.player_pos[0], self.player_pos[1]
-            goal_x, goal_y = self.goal[0], self.goal[1]
-            
-            # Horizontal segment
-            start_x, end_x = min(player_x, goal_x), max(player_x, goal_x)
-            for x in range(start_x, end_x + 1):
-                if 0 <= x < GRID_SIZE and 0 <= player_y < GRID_SIZE:
-                    if (x, player_y) != self.start and (x, player_y) != self.goal:
-                        self.grid[x][player_y] = TerrainType.GRASS
-            
-            # Vertical segment
-            start_y, end_y = min(player_y, goal_y), max(player_y, goal_y)
-            for y in range(start_y, end_y + 1):
-                if 0 <= goal_x < GRID_SIZE and 0 <= y < GRID_SIZE:
-                    if (goal_x, y) != self.start and (goal_x, y) != self.goal:
-                        self.grid[goal_x][y] = TerrainType.GRASS
     
     def update_rewards(self):
         """Update temporary rewards system"""
@@ -1879,8 +1257,6 @@ class MazeRunner:
         self.draw_rounded_rect(self.screen, (GRID_LEFT_PADDING, GRID_TOP_PADDING, grid_width, grid_height), 
                               CARD_BG, 12, 2, LIGHT_BG)
         
-        
-
         for i in range(GRID_SIZE):
             for j in range(GRID_SIZE):
                 x = j * CELL_SIZE + GRID_LEFT_PADDING
@@ -1892,8 +1268,7 @@ class MazeRunner:
                     pygame.draw.rect(self.screen, (5, 6, 14), (x, y, CELL_SIZE, CELL_SIZE))
                     pygame.draw.rect(self.screen, (15, 18, 32), (x, y, CELL_SIZE, CELL_SIZE), 1)
                     continue
-            
-
+                
                 # Get terrain color
                 terrain = self.grid[i][j]
                 if terrain == TerrainType.GRASS:
@@ -2406,15 +1781,15 @@ class MazeRunner:
         # Only show checkpoints if not in explore mode
         if self.mode != GameMode.EXPLORE:
             player_lines.append(f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}")
-        # Energy only shown in explore mode
-        if self.mode == GameMode.EXPLORE and self.energy_system:
+        # Energy shown in explore and multigoal modes
+        if (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL) and self.energy_system:
             player_lines.append(f"Energy: {self.player_energy:.1f}/{self.max_energy:.0f}")
         if self.mode == GameMode.AI_DUEL:
             player_lines.append(f"Duel: {'Blind' if self.blind_duel else 'Normal'}")
         self._draw_side_card(player_rect, "PLAYER STATS", player_lines, (188, 104, 48))
         
-        # Draw energy bar in explore mode
-        if self.mode == GameMode.EXPLORE and self.energy_system:
+        # Draw energy bar in explore and multigoal modes
+        if (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL) and self.energy_system:
             self._draw_energy_bar(player_rect, player_lines)
 
         controls = [
@@ -2423,13 +1798,15 @@ class MazeRunner:
             "SPACE - Compute Path",
             "V - Toggle Path",
             "P - Music",
-            "A - Change Algorithm",
             "R - Restart",
             "ESC - Pause",
             "F11 - Fullscreen"
         ]
-        # Replace "D - Debug View" with "E - Enable Energy Fuel" in explore mode
-        if self.mode == GameMode.EXPLORE:
+        # Add "A - Change Algorithm" only for non-multigoal modes
+        if self.mode != GameMode.MULTI_GOAL:
+            controls.insert(5, "A - Change Algorithm")
+        # Add "E - Enable Energy Fuel" in explore and multigoal modes
+        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
             # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
             controls.insert(5, "E - Enable Energy Fuel")
         else:
@@ -2983,14 +2360,16 @@ class MazeRunner:
             "SPACE - Compute Path",
             "V - Toggle Path",
             "P - Music",
-            "A - Algorithm",
             "R - Reset",
             "ESC - Pause",
             "F11 - Fullscreen"
         ]
+        # Add "A - Algorithm" only for non-multigoal modes
+        if self.mode != GameMode.MULTI_GOAL:
+            controls.insert(5, "A - Algorithm")
 
-        # Replace "D - Debug View" with "E - Enable Energy Fuel" in explore mode
-        if self.mode == GameMode.EXPLORE:
+        # Add "E - Enable Energy Fuel" in explore and multigoal modes
+        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
             # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
             controls.insert(5, "E - Enable Energy Fuel")
         else:
@@ -3394,28 +2773,30 @@ class MazeRunner:
                             else:
                                 self.hint_position = None
                     elif event.key == pygame.K_a:
-                        # Cycle through algorithms (excluding MULTI_GOAL)
-                        algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
-                        current_idx = algorithms.index(self.algorithm) if self.algorithm in algorithms else 0
-                        self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
-                        if self.show_ai_path or self.mode == GameMode.AI_DUEL:
-                            self.compute_ai_path()
-                        # Recalculate hint if active
-                        if self.hint_active and self.mode != GameMode.AI_DUEL:
-                            if self.algorithm == Algorithm.DIJKSTRA:
-                                result = self.dijkstra(tuple(self.player_pos), self.goal)
-                            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
-                            elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                                result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
-                            else:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                            if result.path and len(result.path) > 1:
-                                self.hint_position = result.path[1]
-                            else:
-                                self.hint_position = None
+                        # Cycle through algorithms (not available in multigoal mode)
+                        if self.mode != GameMode.MULTI_GOAL:
+                            # Cycle through algorithms (excluding MULTI_GOAL)
+                            algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
+                            current_idx = algorithms.index(self.algorithm) if self.algorithm in algorithms else 0
+                            self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
+                            if self.show_ai_path or self.mode == GameMode.AI_DUEL:
+                                self.compute_ai_path()
+                            # Recalculate hint if active
+                            if self.hint_active and self.mode != GameMode.AI_DUEL:
+                                if self.algorithm == Algorithm.DIJKSTRA:
+                                    result = self.dijkstra(tuple(self.player_pos), self.goal)
+                                elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
+                                elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                                    result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
+                                else:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                if result.path and len(result.path) > 1:
+                                    self.hint_position = result.path[1]
+                                else:
+                                    self.hint_position = None
                     elif event.key == pygame.K_r:
                         # Start restart process with loading screen, then return to home screen
                         self.restarting = True
@@ -3428,8 +2809,8 @@ class MazeRunner:
                         if self.mode == GameMode.AI_DUEL:
                             self.fog_of_war = not self.fog_of_war
                     elif event.key == pygame.K_e:
-                        # Toggle energy system (explore mode only)
-                        if self.mode == GameMode.EXPLORE:
+                        # Toggle energy system (explore and multigoal modes)
+                        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
                             self.energy_system = not self.energy_system
                             if self.energy_system:
                                 self.player_energy = self.max_energy
@@ -3444,20 +2825,28 @@ class MazeRunner:
             if not self.paused:
                 self.update_rewards()
                 
-                # Energy drain (only for non-explore modes)
-                if self.energy_system and not self.game_over and self.mode != GameMode.EXPLORE:
+                # Energy drain (only for non-explore and non-multigoal modes)
+                # In explore and multigoal modes, energy only decreases when player moves (based on terrain cost)
+                if self.energy_system and not self.game_over and self.mode != GameMode.EXPLORE and self.mode != GameMode.MULTI_GOAL:
                     self.player_energy = max(0, self.player_energy - self.energy_drain_rate * dt * 60)
                     if self.player_energy <= 0:
                         self.game_over = True
                         self.winner = "AI"
                         self.game_over_reason = "Out of energy"
                 
-                # Dynamic walls (for dynamic mode)
+                # Dynamic obstacles
                 if self.mode == GameMode.DYNAMIC:
-                    self.wall_change_timer += 1
-                    if self.wall_change_timer >= self.wall_change_interval:
-                        self.update_dynamic_walls()
-                        self.wall_change_timer = 0
+                    self.obstacle_timer += 1
+                    if self.obstacle_timer >= self.obstacle_interval:
+                        self.add_dynamic_obstacle()
+                        self.obstacle_timer = 0
+                        
+                        # Check if player is blocked after obstacles are placed
+                        if not self.game_over:
+                            if self.check_player_blocked():
+                                self.game_over = True
+                                self.winner = "AI"
+                                self.game_over_reason = "Blocked by obstacles - No path to goal"
                 
                 # AI movement (in duel mode) - faster movement
                 # Only move if countdown is not active
