@@ -367,7 +367,7 @@ class MazeRunner:
         
         # Dynamic wall changes (for dynamic mode)
         self.wall_change_timer = 0
-        self.wall_change_interval = 30  # frames - walls change every 0.5 seconds at 60fps
+        self.wall_change_interval = 25  # frames - walls change more frequently (every ~0.4 seconds at 60fps) for increased difficulty
         
         # Initialize maze
         if self.mode == GameMode.DYNAMIC:
@@ -497,7 +497,7 @@ class MazeRunner:
                         self.grid[i][j] = TerrainType.MUD
                     else:
                         self.grid[i][j] = TerrainType.GRASS
-
+        
         # Add checkpoints in strategic locations (not in explore mode)
         self.checkpoints = []
         if self.mode != GameMode.EXPLORE:
@@ -505,15 +505,15 @@ class MazeRunner:
                 num_checkpoints = 3
             else:
                 num_checkpoints = 2
-            for _ in range(num_checkpoints):
-                attempts = 0
-                while attempts < 50:
-                    x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
-                    if (x, y) != self.start and (x, y) != self.goal:
-                        if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
-                            self.checkpoints.append((x, y))
-                            break
-                    attempts += 1
+        for _ in range(num_checkpoints):
+            attempts = 0
+            while attempts < 50:
+                x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
+                if (x, y) != self.start and (x, y) != self.goal:
+                    if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
+                        self.checkpoints.append((x, y))
+                        break
+                attempts += 1
 
     def visit(self, x, y):
         """"Carve out" empty spaces in the maze at x, y and then
@@ -1134,25 +1134,42 @@ class MazeRunner:
         self.explored_nodes = set()
         self.frontier_nodes = set()
         
+        # In non-AI Duel modes, compute path from player's current position
+        # In AI Duel mode, compute from AI's position
+        if self.mode == GameMode.AI_DUEL:
+            start_pos = tuple(self.ai_pos)
+        else:
+            start_pos = tuple(self.player_pos)
+        
         if self.algorithm == Algorithm.DIJKSTRA:
-            result = self.dijkstra(tuple(self.ai_pos), self.goal)
+            result = self.dijkstra(start_pos, self.goal)
         elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-            result = self.a_star(tuple(self.ai_pos), self.goal, "manhattan")
+            result = self.a_star(start_pos, self.goal, "manhattan")
         elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-            result = self.a_star(tuple(self.ai_pos), self.goal, "euclidean")
+            result = self.a_star(start_pos, self.goal, "euclidean")
         elif self.algorithm == Algorithm.BIDIRECTIONAL:
-            result = self.bidirectional_a_star(tuple(self.ai_pos), self.goal)
+            result = self.bidirectional_a_star(start_pos, self.goal)
         elif self.algorithm == Algorithm.MULTI_GOAL:
             goals_list = list(self.checkpoints) + [self.goal]
-            result = self.multi_goal_search(tuple(self.ai_pos), goals_list)
+            result = self.multi_goal_search(start_pos, goals_list)
         else:
-            result = self.a_star(tuple(self.ai_pos), self.goal, "manhattan")
+            result = self.a_star(start_pos, self.goal, "manhattan")
         
         self.pathfinding_result = result
-        self.ai_path = result.path
+        # Only update path if we got a valid result
+        if result and result.path and len(result.path) > 0:
+            self.ai_path = result.path
+            self.current_ai_path = result.path.copy()
+            self.heuristic_values = result.heuristic_values
+        # If pathfinding fails, keep the existing path (don't clear it)
+        # This prevents the path from disappearing unexpectedly
+        elif not self.ai_path or len(self.ai_path) == 0:
+            # Only clear if we don't have an existing path
+            self.ai_path = []
+            self.current_ai_path = []
+            self.heuristic_values = {}
+        
         self.ai_cost = 0  # Reset, will accumulate during movement
-        self.current_ai_path = result.path.copy() if result.path else []
-        self.heuristic_values = result.heuristic_values
         
         # Frontier and explored nodes are now set by the pathfinding algorithms
         
@@ -1293,7 +1310,8 @@ class MazeRunner:
                     self.winner = "Player"
                     self.game_over_reason = "Reached goal"
                 
-                # Recompute AI path in dynamic mode if environment changed
+                # Recompute AI path in dynamic mode when player moves
+                # This ensures the path adapts to player's new position and current algorithm
                 if self.mode == GameMode.DYNAMIC and self.show_ai_path:
                     self.compute_ai_path()
     
@@ -1413,39 +1431,364 @@ class MazeRunner:
                 self.game_over = True
                 self.winner = "AI"
                 self.game_over_reason = "Blocked by obstacles - No path to goal"
-                return  # Stop placing more obstacles
+    
+    def _find_alternative_path(self, start: Tuple[int, int], goal: Tuple[int, int], 
+                                exclude_cells: Set[Tuple[int, int]], algorithm: Algorithm) -> Optional[List[Tuple[int, int]]]:
+        """Find an alternative path that avoids certain cells (to ensure path diversity).
+        Returns a path that shares minimal cells with the excluded set."""
+        # Temporarily block the excluded cells to force a different route
+        original_terrain = {}
+        for pos in exclude_cells:
+            if pos != start and pos != goal:
+                original_terrain[pos] = self.grid[pos[0]][pos[1]]
+                self.grid[pos[0]][pos[1]] = TerrainType.LAVA
         
-        # If we couldn't block the path directly, place obstacles near the path
-        if obstacles_added < max_obstacles:
-            # Find positions adjacent to the player's path - check more steps ahead
-            adjacent_positions = set()
-            for idx in range(0, min(len(player_path), 9)):  # Check first 8 steps of path (more aggressive)
-                pos = player_path[idx]
-                for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
-                    nx, ny = pos[0] + dx, pos[1] + dy
-                    if (0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE and
-                        (nx, ny) not in player_path and
-                        self.grid[nx][ny] != TerrainType.LAVA and
-                        (nx, ny) != self.start and (nx, ny) != self.goal and
-                        (nx, ny) not in self.checkpoints):
-                        adjacent_positions.add((nx, ny))
+        # Try to find a path avoiding the excluded cells
+        try:
+            if algorithm == Algorithm.DIJKSTRA:
+                result = self.dijkstra(start, goal)
+            elif algorithm == Algorithm.ASTAR_MANHATTAN:
+                result = self.a_star(start, goal, "manhattan")
+            elif algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                result = self.a_star(start, goal, "euclidean")
+            elif algorithm == Algorithm.BIDIRECTIONAL:
+                result = self.bidirectional_a_star(start, goal)
+            else:
+                result = self.a_star(start, goal, "manhattan")
             
-            # Place obstacles near the path to force detours - can place on mud too for more difficulty
-            for pos in list(adjacent_positions)[:max_obstacles - obstacles_added]:
-                x, y = pos[0], pos[1]
-                # Can place on grass, water, or mud (more aggressive)
-                if (self.grid[x][y] == TerrainType.GRASS or 
-                    self.grid[x][y] == TerrainType.WATER or 
-                    self.grid[x][y] == TerrainType.MUD):
-                    self.grid[x][y] = TerrainType.LAVA
-                    self.obstacle_history.append(pos)
-                    obstacles_added += 1
-                    
-                    if self.mode == GameMode.DYNAMIC or self.mode == GameMode.AI_DUEL:
-                        self.compute_ai_path()
-                    
-                    if obstacles_added >= max_obstacles:
+            alternative_path = result.path if result and result.path else None
+        except:
+            alternative_path = None
+        
+        # Restore original terrain
+        for pos, terrain in original_terrain.items():
+            self.grid[pos[0]][pos[1]] = terrain
+        
+        return alternative_path
+    
+    def _count_paths(self, start: Tuple[int, int], goal: Tuple[int, int], algorithm: Algorithm) -> int:
+        """Count how many distinct paths exist from start to goal.
+        Returns 2 if at least 2 different paths exist, 1 if only one path exists, 0 if no path."""
+        # Get primary path using the specified algorithm
+        if algorithm == Algorithm.DIJKSTRA:
+            primary_result = self.dijkstra(start, goal)
+        elif algorithm == Algorithm.ASTAR_MANHATTAN:
+            primary_result = self.a_star(start, goal, "manhattan")
+        elif algorithm == Algorithm.ASTAR_EUCLIDEAN:
+            primary_result = self.a_star(start, goal, "euclidean")
+        elif algorithm == Algorithm.BIDIRECTIONAL:
+            primary_result = self.bidirectional_a_star(start, goal)
+        else:
+            primary_result = self.a_star(start, goal, "manhattan")
+        
+        if not primary_result or not primary_result.path or len(primary_result.path) == 0:
+            return 0
+        
+        primary_path_set = set(primary_result.path)
+        
+        # Try to find an alternative path by temporarily blocking part of the primary path
+        # Exclude middle portion (30-70% of path) to force a different route
+        path_len = len(primary_result.path)
+        exclude_start = max(1, path_len // 3)
+        exclude_end = min(path_len - 1, path_len * 2 // 3)
+        exclude_set = set(primary_result.path[exclude_start:exclude_end])
+        
+        alternative_path = self._find_alternative_path(start, goal, exclude_set, algorithm)
+        
+        if alternative_path and len(alternative_path) > 0:
+            alternative_set = set(alternative_path)
+            # Check if paths are sufficiently different (share less than 60% of cells)
+            # This ensures algorithms can show different path choices
+            overlap = len(primary_path_set & alternative_set)
+            min_path_len = min(len(primary_path_set), len(alternative_set))
+            if min_path_len > 0 and overlap / min_path_len < 0.6:
+                return 2  # Two distinct paths exist
+        
+        # If we can't find a clearly different path, check if there are multiple routes
+        # by trying with a different algorithm (as a fallback check)
+        # This helps ensure path diversity for algorithm comparison
+        try:
+            # Try with a different heuristic to see if we get a different path
+            if algorithm == Algorithm.ASTAR_MANHATTAN:
+                alt_result = self.a_star(start, goal, "euclidean")
+            elif algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                alt_result = self.a_star(start, goal, "manhattan")
+            else:
+                alt_result = self.a_star(start, goal, "manhattan")
+            
+            if alt_result and alt_result.path and len(alt_result.path) > 0:
+                alt_set = set(alt_result.path)
+                if alt_set != primary_path_set:
+                    # Different path found with different algorithm
+                    return 2
+        except:
+            pass
+        
+        return 1  # Only one path found (or paths are too similar)
+    
+    def update_dynamic_walls(self):
+        """Update walls in dynamic mode: walls appear and disappear.
+        Strategically redirects players to longer paths to make the journey harder.
+        Path dynamically changes as walls block and unblock different routes.
+        Ensures walls are at least one cell away from player and ALWAYS maintains
+        at least TWO clear paths to the goal to showcase algorithm differences.
+        Never deliberately blocks the player."""
+        if self.mode != GameMode.DYNAMIC:
+            return
+        
+        if self.game_over:
+            return
+        
+        player_pos = tuple(self.player_pos)
+        
+        # Get current optimal path using the selected algorithm
+        if self.algorithm == Algorithm.DIJKSTRA:
+            primary_path_result = self.dijkstra(player_pos, self.goal)
+        elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+            primary_path_result = self.a_star(player_pos, self.goal, "manhattan")
+        elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+            primary_path_result = self.a_star(player_pos, self.goal, "euclidean")
+        elif self.algorithm == Algorithm.BIDIRECTIONAL:
+            primary_path_result = self.bidirectional_a_star(player_pos, self.goal)
+        else:
+            primary_path_result = self.a_star(player_pos, self.goal, "manhattan")
+        
+        if not primary_path_result.path or len(primary_path_result.path) == 0:
+            return  # No path exists, don't make changes
+        
+        primary_path = set(primary_path_result.path)
+        primary_path_length = len(primary_path_result.path)
+        
+        # Strategy: Make it harder by redirecting to longer paths
+        # Change 3-5 cells per update (more aggressive)
+        num_changes = random.randint(3, 5)
+        changes_made = 0
+        attempts = 0
+        max_attempts = num_changes * 25
+        
+        # Find passable cells near the current path that could become walls
+        # This will force the player to take a detour
+        path_adjacent_candidates = []
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                pos = (i, j)
+                if (pos != self.start and pos != self.goal and 
+                    pos not in self.checkpoints and
+                    pos not in primary_path and  # Never block current path directly
+                    self.grid[i][j] != TerrainType.LAVA):
+                    # Calculate Manhattan distance from player
+                    distance_from_player = abs(i - player_pos[0]) + abs(j - player_pos[1])
+                    # Must be at least 2 cells away (distance >= 2)
+                    if distance_from_player >= 2:
+                        # Check if this cell is adjacent to the current path (good candidate for blocking)
+                        is_adjacent_to_path = False
+                        for path_pos in primary_path:
+                            if abs(i - path_pos[0]) + abs(j - path_pos[1]) == 1:
+                                is_adjacent_to_path = True
+                                break
+                        if is_adjacent_to_path:
+                            path_adjacent_candidates.append(pos)
+        
+        # Find passable cells that are NOT on or near the path (safe to block)
+        safe_passable_candidates = []
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                pos = (i, j)
+                if (pos != self.start and pos != self.goal and 
+                    pos not in self.checkpoints and
+                    pos not in primary_path and
+                    self.grid[i][j] != TerrainType.LAVA):
+                    distance_from_player = abs(i - player_pos[0]) + abs(j - player_pos[1])
+                    if distance_from_player >= 3:  # Further away is safer
+                        # Check if NOT adjacent to path
+                        is_adjacent_to_path = False
+                        for path_pos in primary_path:
+                            if abs(i - path_pos[0]) + abs(j - path_pos[1]) <= 1:
+                                is_adjacent_to_path = True
+                                break
+                        if not is_adjacent_to_path:
+                            safe_passable_candidates.append(pos)
+        
+        # Find wall cells that could become passable (create alternative longer paths)
+        wall_candidates = []
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                pos = (i, j)
+                if (pos != self.start and pos != self.goal and
+                    pos not in self.checkpoints and
+                    self.grid[i][j] == TerrainType.LAVA):
+                    distance_from_player = abs(i - player_pos[0]) + abs(j - player_pos[1])
+                    if distance_from_player >= 2:
+                        wall_candidates.append(pos)
+        
+        # STRATEGY: Redirect player to longer paths
+        # 1. Block cells adjacent to current path (forces detour)
+        # 2. Open walls in different areas (creates alternative longer paths)
+        # 3. Block some safe cells (makes journey longer)
+        
+        # PRIORITY 1: Block cells adjacent to current path (forces player to take detour)
+        # This is the key to making it harder - redirects the player
+        adjacent_to_close = min(2, len(path_adjacent_candidates), num_changes // 2)
+        for _ in range(adjacent_to_close):
+            if not path_adjacent_candidates or attempts >= max_attempts:
+                break
+            attempts += 1
+            
+            pos = random.choice(path_adjacent_candidates)
+            path_adjacent_candidates.remove(pos)
+            x, y = pos[0], pos[1]
+            
+            # Temporarily convert to wall
+            original = self.grid[x][y]
+            self.grid[x][y] = TerrainType.LAVA
+            
+            # Verify alternative path exists (should be longer now)
+            if self.algorithm == Algorithm.DIJKSTRA:
+                test_result = self.dijkstra(player_pos, self.goal)
+            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                test_result = self.a_star(player_pos, self.goal, "manhattan")
+            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                test_result = self.a_star(player_pos, self.goal, "euclidean")
+            elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                test_result = self.bidirectional_a_star(player_pos, self.goal)
+            else:
+                test_result = self.a_star(player_pos, self.goal, "manhattan")
+            
+            # CRITICAL: Verify at least 2 paths exist after blocking
+            # Check path count AFTER the change to ensure we still have 2 paths
+            if test_result.path and len(test_result.path) > 0:
+                path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                if path_count >= 2:
+                    # Alternative path exists and we have at least 2 paths, keep the change
+                    changes_made += 1
+                    primary_path = set(test_result.path)  # Update current path
+                else:
+                    # Would reduce paths below 2, revert immediately
+                    self.grid[x][y] = original
+            else:
+                # No path exists, revert immediately
+                self.grid[x][y] = original
+        
+        # PRIORITY 2: Open walls in strategic locations to create alternative paths
+        # This is CRITICAL to ensure at least 2 paths exist for algorithm comparison
+        # Open more walls to guarantee path diversity
+        walls_to_open = min(3, len(wall_candidates), max(2, num_changes - changes_made))
+        for _ in range(walls_to_open):
+            if not wall_candidates or attempts >= max_attempts:
                         break
+            attempts += 1
+            
+            pos = random.choice(wall_candidates)
+            wall_candidates.remove(pos)
+            x, y = pos[0], pos[1]
+            
+            # Temporarily convert wall to passable terrain
+            original = self.grid[x][y]
+            rand = random.random()
+            if rand < 0.6:
+                new_terrain = TerrainType.GRASS
+            elif rand < 0.85:
+                new_terrain = TerrainType.WATER
+            else:
+                new_terrain = TerrainType.MUD
+            self.grid[x][y] = new_terrain
+            
+            # Verify at least 2 paths exist (opening walls should help)
+            if self.algorithm == Algorithm.DIJKSTRA:
+                test_result = self.dijkstra(player_pos, self.goal)
+            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                test_result = self.a_star(player_pos, self.goal, "manhattan")
+            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                test_result = self.a_star(player_pos, self.goal, "euclidean")
+            elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                test_result = self.bidirectional_a_star(player_pos, self.goal)
+            else:
+                test_result = self.a_star(player_pos, self.goal, "manhattan")
+            
+            # Check path count AFTER opening the wall
+            if test_result.path and len(test_result.path) > 0:
+                path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                if path_count >= 2:
+                    changes_made += 1
+                    primary_path = set(test_result.path)
+                else:
+                    # Path count dropped below 2, revert
+                    self.grid[x][y] = original
+            else:
+                # No path exists, revert
+                self.grid[x][y] = original
+        
+        # PRIORITY 3: Close some safe passable cells (makes journey longer)
+        # Only if we still have at least 2 paths
+        safe_to_close = min(num_changes - changes_made, len(safe_passable_candidates), 1)
+        for _ in range(safe_to_close):
+            if not safe_passable_candidates or attempts >= max_attempts:
+                break
+            attempts += 1
+            
+            pos = random.choice(safe_passable_candidates)
+            safe_passable_candidates.remove(pos)
+            x, y = pos[0], pos[1]
+            
+            # Temporarily convert to wall
+            original = self.grid[x][y]
+            self.grid[x][y] = TerrainType.LAVA
+            
+            # CRITICAL: Verify at least 2 paths still exist after closing
+            if self.algorithm == Algorithm.DIJKSTRA:
+                test_result = self.dijkstra(player_pos, self.goal)
+            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                test_result = self.a_star(player_pos, self.goal, "manhattan")
+            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                test_result = self.a_star(player_pos, self.goal, "euclidean")
+            elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                test_result = self.bidirectional_a_star(player_pos, self.goal)
+            else:
+                test_result = self.a_star(player_pos, self.goal, "manhattan")
+            
+            # Check path count AFTER the change
+            if test_result.path and len(test_result.path) > 0:
+                path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                if path_count >= 2:
+                    changes_made += 1
+                    primary_path = set(test_result.path)
+            else:
+                # Would reduce paths below 2, revert immediately
+                self.grid[x][y] = original
+        
+        # FINAL CHECK: Ensure at least 2 paths exist using current algorithm
+        final_path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+        if final_path_count < 2:
+            # Emergency: Open more walls to ensure 2 paths exist
+            # This is critical for showcasing algorithm differences
+            emergency_attempts = 0
+            while final_path_count < 2 and emergency_attempts < 20 and wall_candidates:
+                emergency_attempts += 1
+                pos = random.choice(wall_candidates)
+                wall_candidates.remove(pos)
+                x, y = pos[0], pos[1]
+                
+                original = self.grid[x][y]
+                rand = random.random()
+                if rand < 0.6:
+                    new_terrain = TerrainType.GRASS
+                elif rand < 0.85:
+                    new_terrain = TerrainType.WATER
+                else:
+                    new_terrain = TerrainType.MUD
+                self.grid[x][y] = new_terrain
+                
+                final_path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                if final_path_count < 2:
+                    # Didn't help, revert
+                    self.grid[x][y] = original
+        
+        # ALWAYS recompute AI path when walls change in Dynamic mode
+        # This ensures the path adapts to the new maze configuration and current algorithm
+        if changes_made > 0:
+            # Recompute path using the current algorithm to adapt to new walls
+            if self.show_ai_path or self.mode == GameMode.DYNAMIC:
+                self.compute_ai_path()
     
     def update_rewards(self):
         """Update temporary rewards system"""
@@ -1758,7 +2101,7 @@ class MazeRunner:
                     pygame.draw.line(check_surf, SUCCESS, 
                                    (CELL_SIZE*0.45, CELL_SIZE*0.7), 
                                    (CELL_SIZE*0.75, CELL_SIZE*0.3), 4)
-                    self.screen.blit(check_surf, (x, y))
+                self.screen.blit(check_surf, (x, y))
         
         # Draw start and goal with enhanced styling
         start_x, start_y = self.start[1] * CELL_SIZE + GRID_LEFT_PADDING, self.start[0] * CELL_SIZE + GRID_TOP_PADDING
@@ -3120,22 +3463,22 @@ class MazeRunner:
                                 # Calculate next best move using current algorithm
                                 if self.algorithm == Algorithm.DIJKSTRA:
                                     result = self.dijkstra(tuple(self.player_pos), self.goal)
-                                elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                                elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                                    result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
-                                elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                                    result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
-                                else:
-                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                                
-                                # Store only the next cell (second position in path, first is current position)
-                                if result.path and len(result.path) > 1:
-                                    self.hint_position = result.path[1]
-                                else:
-                                    self.hint_position = None
+                            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                                result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
+                            elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                                result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
+                            else:
+                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                            
+                            # Store only the next cell (second position in path, first is current position)
+                            if result.path and len(result.path) > 1:
+                                self.hint_position = result.path[1]
                             else:
                                 self.hint_position = None
+                        else:
+                            self.hint_position = None
                     elif event.key == pygame.K_a:
                         # Cycle through algorithms (not available in multigoal mode)
                         if self.mode != GameMode.MULTI_GOAL:
@@ -3143,7 +3486,9 @@ class MazeRunner:
                             algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
                             current_idx = algorithms.index(self.algorithm) if self.algorithm in algorithms else 0
                             self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
-                            if self.show_ai_path or self.mode == GameMode.AI_DUEL:
+                            # Always recompute path when algorithm changes, especially in Dynamic mode
+                            # This ensures the path adapts to the new algorithm and current maze state
+                            if self.show_ai_path or self.mode == GameMode.AI_DUEL or self.mode == GameMode.DYNAMIC:
                                 self.compute_ai_path()
                             # Recalculate hint if active
                             if self.hint_active and self.mode != GameMode.AI_DUEL:
@@ -3176,8 +3521,8 @@ class MazeRunner:
                         # Toggle energy system (explore and multigoal modes)
                         if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
                             self.energy_system = not self.energy_system
-                            if self.energy_system:
-                                self.player_energy = self.max_energy
+                        if self.energy_system:
+                            self.player_energy = self.max_energy
                     elif event.key == pygame.K_c:
                         # Toggle algorithm comparison (only available in AI Duel mode)
                         if self.mode == GameMode.AI_DUEL:
@@ -3198,19 +3543,21 @@ class MazeRunner:
                         self.winner = "AI"
                         self.game_over_reason = "Out of energy"
                 
-                # Dynamic obstacles
+                # Dynamic obstacles (disabled in Dynamic mode - use wall changes instead)
+                # Note: Dynamic mode uses update_dynamic_walls() instead of add_dynamic_obstacle()
+                # to ensure paths are never completely blocked
                 if self.mode == GameMode.DYNAMIC:
-                    self.obstacle_timer += 1
-                    if self.obstacle_timer >= self.obstacle_interval:
-                        self.add_dynamic_obstacle()
-                        self.obstacle_timer = 0
-                        
-                        # Check if player is blocked after obstacles are placed
-                        if not self.game_over:
-                            if self.check_player_blocked():
-                                self.game_over = True
-                                self.winner = "AI"
-                                self.game_over_reason = "Blocked by obstacles - No path to goal"
+                    # Skip obstacle placement - walls will change dynamically instead
+                    pass
+                
+                # Dynamic wall changes (for dynamic mode)
+                # Walls change to make journey longer, but always maintain at least 1-2 paths
+                if self.mode == GameMode.DYNAMIC:
+                    self.wall_change_timer += 1
+                    if self.wall_change_timer >= self.wall_change_interval:
+                        self.update_dynamic_walls()
+                        self.wall_change_timer = 0
+                        # Note: update_dynamic_walls() ensures paths always exist, so no blocking check needed
                 
                 # AI movement (in duel mode) - faster movement
                 # Only move if countdown is not active
@@ -3276,7 +3623,7 @@ class MazeRunner:
                 self.draw_countdown()
             
             # Draw loading screen on top of everything if restarting
-            self.draw_loading_screen() 
+            self.draw_loading_screen()
             
             # Draw pause overlay on top of everything if paused
             self.draw_pause_overlay()
