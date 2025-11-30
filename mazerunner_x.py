@@ -448,21 +448,22 @@ class MazeRunner:
                 else:
                     self.grid[i][j] = TerrainType.GRASS
         
-        # Add checkpoints in strategic locations
+        # Add checkpoints in strategic locations (not in explore mode)
         self.checkpoints = []
-        if self.mode == GameMode.MULTI_GOAL:
-            num_checkpoints = 3
-        else:
-            num_checkpoints = 2
-        for _ in range(num_checkpoints):
-            attempts = 0
-            while attempts < 50:
-                x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
-                if (x, y) != self.start and (x, y) != self.goal:
-                    if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
-                        self.checkpoints.append((x, y))
-                        break
-                attempts += 1
+        if self.mode != GameMode.EXPLORE:
+            if self.mode == GameMode.MULTI_GOAL:
+                num_checkpoints = 3
+            else:
+                num_checkpoints = 2
+            for _ in range(num_checkpoints):
+                attempts = 0
+                while attempts < 50:
+                    x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
+                    if (x, y) != self.start and (x, y) != self.goal:
+                        if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
+                            self.checkpoints.append((x, y))
+                            break
+                    attempts += 1
 
     def get_neighbors(self, pos: Tuple[int, int]) -> List[Tuple[int, int]]:
         """Get valid neighbors for a position"""
@@ -883,8 +884,8 @@ class MazeRunner:
                 # Update player direction for Pacman facing
                 self.player_direction = (dx, dy)
                 
-                # Check for checkpoint
-                if tuple(self.player_pos) in self.checkpoints:
+                # Check for checkpoint (not in explore mode)
+                if self.mode != GameMode.EXPLORE and tuple(self.player_pos) in self.checkpoints:
                     if tuple(self.player_pos) not in self.visited_checkpoints:
                         self.visited_checkpoints.add(tuple(self.player_pos))
                         # Reward for checkpoint
@@ -1329,31 +1330,32 @@ class MazeRunner:
                 # Cell border
                 pygame.draw.rect(self.screen, LIGHT_BG, (x, y, CELL_SIZE, CELL_SIZE), 1)
         
-        # Draw checkpoints with enhanced animation
-        for cp in self.checkpoints:
-            x, y = cp[1] * CELL_SIZE + GRID_LEFT_PADDING, cp[0] * CELL_SIZE + GRID_TOP_PADDING
-            pulse = self.anim_manager.pulse(0.7, 1.0)
-            size = int(CELL_SIZE * 0.65 * pulse)
-            offset = (CELL_SIZE - size) // 2
-            
-            checkpoint_surf = pygame.Surface((size, size), pygame.SRCALPHA)
-            pygame.draw.circle(checkpoint_surf, TERRAIN_COLORS["CHECKPOINT"], 
-                             (size//2, size//2), size//2)
-            pygame.draw.circle(checkpoint_surf, (255, 255, 255, 150), 
-                             (size//3, size//3), size//5)
-            
-            self.screen.blit(checkpoint_surf, (x + offset, y + offset))
-            
-            if cp in self.visited_checkpoints:
-                # Checkmark
-                check_surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-                pygame.draw.line(check_surf, SUCCESS, 
-                               (CELL_SIZE*0.25, CELL_SIZE*0.5), 
-                               (CELL_SIZE*0.45, CELL_SIZE*0.7), 4)
-                pygame.draw.line(check_surf, SUCCESS, 
-                               (CELL_SIZE*0.45, CELL_SIZE*0.7), 
-                               (CELL_SIZE*0.75, CELL_SIZE*0.3), 4)
-                self.screen.blit(check_surf, (x, y))
+        # Draw checkpoints with enhanced animation (not in explore mode)
+        if self.mode != GameMode.EXPLORE:
+            for cp in self.checkpoints:
+                x, y = cp[1] * CELL_SIZE + GRID_LEFT_PADDING, cp[0] * CELL_SIZE + GRID_TOP_PADDING
+                pulse = self.anim_manager.pulse(0.7, 1.0)
+                size = int(CELL_SIZE * 0.65 * pulse)
+                offset = (CELL_SIZE - size) // 2
+                
+                checkpoint_surf = pygame.Surface((size, size), pygame.SRCALPHA)
+                pygame.draw.circle(checkpoint_surf, TERRAIN_COLORS["CHECKPOINT"], 
+                                 (size//2, size//2), size//2)
+                pygame.draw.circle(checkpoint_surf, (255, 255, 255, 150), 
+                                 (size//3, size//3), size//5)
+                
+                self.screen.blit(checkpoint_surf, (x + offset, y + offset))
+                
+                if cp in self.visited_checkpoints:
+                    # Checkmark
+                    check_surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+                    pygame.draw.line(check_surf, SUCCESS, 
+                                   (CELL_SIZE*0.25, CELL_SIZE*0.5), 
+                                   (CELL_SIZE*0.45, CELL_SIZE*0.7), 4)
+                    pygame.draw.line(check_surf, SUCCESS, 
+                                   (CELL_SIZE*0.45, CELL_SIZE*0.7), 
+                                   (CELL_SIZE*0.75, CELL_SIZE*0.3), 4)
+                    self.screen.blit(check_surf, (x, y))
         
         # Draw start and goal with enhanced styling
         start_x, start_y = self.start[1] * CELL_SIZE + GRID_LEFT_PADDING, self.start[0] * CELL_SIZE + GRID_TOP_PADDING
@@ -1689,7 +1691,7 @@ class MazeRunner:
 
         title_font = getattr(self, "brand_font_large", self.title_font)
         title_surf = title_font.render("MAZERUNNER X", True, (245, 228, 90))
-        self.screen.blit(title_surf, title_surf.get_rect(center=(column_x + column_width // 2, 60)))
+        self.screen.blit(title_surf, title_surf.get_rect(center=(column_x + column_width // 2, 40)))
 
         card_width = column_width - 30
 
@@ -1728,9 +1730,11 @@ class MazeRunner:
         player_lines = [
             f"Position: ({self.player_pos[0]}, {self.player_pos[1]})",
             f"Path Length: {len(self.player_path)}",
-            f"Total Cost: {self.player_cost:.1f}",
-            f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}"
+            f"Total Cost: {self.player_cost:.1f}"
         ]
+        # Only show checkpoints if not in explore mode
+        if self.mode != GameMode.EXPLORE:
+            player_lines.append(f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}")
         if self.energy_system:
             player_lines.append(f"Energy: {self.player_energy:.0f}/{self.max_energy:.0f}")
         if self.mode == GameMode.AI_DUEL:
@@ -2074,8 +2078,10 @@ class MazeRunner:
         stats = [
             f"Cost: {self.player_cost:.1f}",
             f"Pos: ({self.player_pos[0]}, {self.player_pos[1]})",
-            f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}",
         ]
+        # Only show checkpoints if not in explore mode
+        if self.mode != GameMode.EXPLORE:
+            stats.append(f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}")
         
         if self.energy_system:
             energy_pct = (self.player_energy / self.max_energy) * 100
@@ -2638,9 +2644,9 @@ class MazeRunner:
                             self.ai_path = result.path
                             self.pathfinding_result = result
                     elif event.key == pygame.K_a:
-                        # Cycle through algorithms
-                        algorithms = list(Algorithm)
-                        current_idx = algorithms.index(self.algorithm)
+                        # Cycle through algorithms (excluding MULTI_GOAL)
+                        algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
+                        current_idx = algorithms.index(self.algorithm) if self.algorithm in algorithms else 0
                         self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
                         if self.show_ai_path or self.mode == GameMode.AI_DUEL:
                             self.compute_ai_path()
