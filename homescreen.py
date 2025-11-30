@@ -916,7 +916,6 @@ class HomeScreen:
                         if variant in ("normal", "blind"):
                             self.set_active_mode('ai_duel')
                             return f"ai_duel_{variant}"
-
             self._present_frame()
 
     def ai_duel_menu(self, screen):
@@ -947,15 +946,47 @@ class HomeScreen:
             screen.blit(shadow, (title_rect.x + 4, title_rect.y + 4))
             screen.blit(title_text, title_rect)
 
-            subtitle = subtitle_font.render("Choose your duel style", True, mazerunner_x.TEXT_WHITE)
+            # Subtitle with shadow and background for better visibility
+            subtitle_text = "CHOOSE YOUR DUEL STYLE"
+            subtitle = subtitle_font.render(subtitle_text, True, mazerunner_x.TEXT_WHITE)
             subtitle_rect = subtitle.get_rect(center=(screen.get_width() // 2, 190))
+            # Add semi-transparent dark background
+            bg_rect = subtitle_rect.inflate(20, 10)
+            bg_surf = pygame.Surface((bg_rect.width, bg_rect.height), pygame.SRCALPHA)
+            bg_surf.fill((0, 0, 0, 120))
+            screen.blit(bg_surf, bg_rect)
+            # Add shadow for better contrast
+            subtitle_shadow = subtitle_font.render(subtitle_text, True, (0, 0, 0))
+            screen.blit(subtitle_shadow, (subtitle_rect.x + 2, subtitle_rect.y + 2))
             screen.blit(subtitle, subtitle_rect)
 
-            desc_font = get_font(24)
-            normal_desc = desc_font.render("Normal: classic race against the AI.", True, mazerunner_x.TEXT_GRAY)
-            blind_desc = desc_font.render("Blind: limited vision for an intense duel.", True, mazerunner_x.TEXT_GRAY)
-            screen.blit(normal_desc, normal_desc.get_rect(center=(screen.get_width() // 2, 245)))
-            screen.blit(blind_desc, blind_desc.get_rect(center=(screen.get_width() // 2, 285)))
+            # Descriptions with improved visibility
+            desc_font = get_font(26)
+            # Use brighter white with shadows instead of gray
+            normal_text = "NORMAL: CLASSIC RACE AGAINST THE AI."
+            blind_text = "BLIND: LIMITED VISION FOR AN INTENSE DUEL."
+            
+            normal_desc = desc_font.render(normal_text, True, mazerunner_x.TEXT_WHITE)
+            normal_rect = normal_desc.get_rect(center=(screen.get_width() // 2, 245))
+            # Add semi-transparent dark background
+            normal_bg_rect = normal_rect.inflate(20, 8)
+            normal_bg_surf = pygame.Surface((normal_bg_rect.width, normal_bg_rect.height), pygame.SRCALPHA)
+            normal_bg_surf.fill((0, 0, 0, 120))
+            screen.blit(normal_bg_surf, normal_bg_rect)
+            normal_shadow = desc_font.render(normal_text, True, (0, 0, 0))
+            screen.blit(normal_shadow, (normal_rect.x + 2, normal_rect.y + 2))
+            screen.blit(normal_desc, normal_rect)
+            
+            blind_desc = desc_font.render(blind_text, True, mazerunner_x.TEXT_WHITE)
+            blind_rect = blind_desc.get_rect(center=(screen.get_width() // 2, 285))
+            # Add semi-transparent dark background
+            blind_bg_rect = blind_rect.inflate(20, 8)
+            blind_bg_surf = pygame.Surface((blind_bg_rect.width, blind_bg_rect.height), pygame.SRCALPHA)
+            blind_bg_surf.fill((0, 0, 0, 120))
+            screen.blit(blind_bg_surf, blind_bg_rect)
+            blind_shadow = desc_font.render(blind_text, True, (0, 0, 0))
+            screen.blit(blind_shadow, (blind_rect.x + 2, blind_rect.y + 2))
+            screen.blit(blind_desc, blind_rect)
 
             for button in [self.duel_normal_button, self.duel_blind_button, self.duel_back_button]:
                 try:
