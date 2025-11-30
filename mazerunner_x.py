@@ -490,12 +490,7 @@ class MazeRunner:
             if (0 < self.start[0] < GRID_SIZE - 1 and 0 < self.start[1] < GRID_SIZE - 1):
                 self.visit_with_section_bias(self.start[0], self.start[1], section)
 
-        # Step 3: For explore mode, add multiple paths to goal and break up continuous walls
-        if self.mode == GameMode.EXPLORE:
-            self._add_multiple_paths_to_goal()
-            self._break_up_continuous_walls()  # Break up long wall segments to support multiple paths
-
-        # Step 4: Assign terrain types to carved cells (cells that are not WALL)
+        # Step 3: Assign terrain types to carved cells (cells that are not WALL)
         for i in range(GRID_SIZE):
             for j in range(GRID_SIZE):
                 if (i, j) == self.start or (i, j) == self.goal:
@@ -519,15 +514,16 @@ class MazeRunner:
                 num_checkpoints = 3
             else:
                 num_checkpoints = 2
-        for _ in range(num_checkpoints):
-            attempts = 0
-            while attempts < 50:
-                x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
-                if (x, y) != self.start and (x, y) != self.goal:
-                    if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
-                        self.checkpoints.append((x, y))
-                        break
-                attempts += 1
+            
+            for _ in range(num_checkpoints):
+                attempts = 0
+                while attempts < 50:
+                    x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
+                    if (x, y) != self.start and (x, y) != self.goal:
+                        if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
+                            self.checkpoints.append((x, y))
+                            break
+                    attempts += 1
 
     def visit(self, x, y):
         """"Carve out" empty spaces in the maze at x, y and then
@@ -2895,7 +2891,7 @@ class MazeRunner:
                     pygame.draw.line(check_surf, SUCCESS, 
                                    (CELL_SIZE*0.45, CELL_SIZE*0.7), 
                                    (CELL_SIZE*0.75, CELL_SIZE*0.3), 4)
-                self.screen.blit(check_surf, (x, y))
+                    self.screen.blit(check_surf, (x, y))
         
         # Draw start and goal with enhanced styling
         start_x, start_y = self.start[1] * CELL_SIZE + GRID_LEFT_PADDING, self.start[0] * CELL_SIZE + GRID_TOP_PADDING
