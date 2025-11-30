@@ -357,8 +357,23 @@ class MazeRunner:
         self.countdown_duration = 4.0  # Total countdown: 3, 2, 1, Go (1 second each)
         self.countdown_phase = None  # Will be 3, 2, 1, or "Go"
         
+        # Maze generation parameters (must be defined before init_maze())
+        self.hasVisited = []
+        self.EMPTY = TerrainType.GRASS  # Cells carved by visit() will be GRASS initially
+        self.WALL = TerrainType.LAVA
+        self.HEIGHT = 19  # Height of the maze (must be odd)
+        self.WIDTH = 39  # Width of the maze (must be odd)
+        self.NORTH, self.SOUTH, self.EAST, self.WEST = 'n', 's', 'e', 'w'
+        
+        # Dynamic wall changes (for dynamic mode)
+        self.wall_change_timer = 0
+        self.wall_change_interval = 30  # frames - walls change every 0.5 seconds at 60fps
+        
         # Initialize maze
-        self.init_maze()
+        if self.mode == GameMode.DYNAMIC:
+            self.init_dynamic_maze()
+        else:
+            self.init_maze()
         
         # Compute initial AI path if needed
         if self.mode == GameMode.AI_DUEL:
@@ -450,23 +465,39 @@ class MazeRunner:
     
     def init_maze(self):
         """Initialize maze with intelligent terrain distribution"""
+        # Step 1: Initialize all cells to WALL (LAVA)
         for i in range(GRID_SIZE):
             for j in range(GRID_SIZE):
                 if (i, j) == self.start or (i, j) == self.goal:
                     continue
-                    
-                rand = random.random()
-                if rand < 0.55:
-                    self.grid[i][j] = TerrainType.GRASS
-                elif rand < 0.75:
-                    self.grid[i][j] = TerrainType.WATER
-                elif rand < 0.88:
-                    self.grid[i][j] = TerrainType.MUD
-                elif rand < 0.93:
-                    self.grid[i][j] = TerrainType.LAVA
-                else:
-                    self.grid[i][j] = TerrainType.GRASS
-        
+                self.grid[i][j] = self.WALL
+
+        # Step 2: Carve out paths using visit() function
+        self.hasVisited = [(1, 1)]  # Start by visiting the top-left corner
+        self.visit(1, 1)
+
+        # Step 3: For explore mode, add dead-end paths and narrow the paths
+        if self.mode == GameMode.EXPLORE:
+            self._add_dead_end_paths()
+            self._narrow_paths()
+
+        # Step 4: Assign terrain types to carved cells (cells that are not WALL)
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                if (i, j) == self.start or (i, j) == self.goal:
+                    continue
+                # Only assign terrain to cells that were carved (not WALL)
+                if self.grid[i][j] != self.WALL:
+                    rand = random.random()
+                    if rand < 0.55:
+                        self.grid[i][j] = TerrainType.GRASS
+                    elif rand < 0.75:
+                        self.grid[i][j] = TerrainType.WATER
+                    elif rand < 0.88:
+                        self.grid[i][j] = TerrainType.MUD
+                    else:
+                        self.grid[i][j] = TerrainType.GRASS
+
         # Add checkpoints in strategic locations (not in explore mode)
         self.checkpoints = []
         if self.mode != GameMode.EXPLORE:
@@ -483,6 +514,339 @@ class MazeRunner:
                             self.checkpoints.append((x, y))
                             break
                     attempts += 1
+
+    def visit(self, x, y):
+        """"Carve out" empty spaces in the maze at x, y and then
+        recursively move to neighboring unvisited spaces. This
+        function backtracks when the mark has reached a dead end."""
+        self.grid[x][y] = self.EMPTY  # "Carve out" the space at x, y.
+
+        while True:
+            # Check which neighboring spaces adjacent to
+            # the mark have not been visited already:
+            unvisitedNeighbors = []
+            if y > 1 and (x, y - 2) not in self.hasVisited:
+                unvisitedNeighbors.append(self.NORTH)
+
+            if y < GRID_SIZE - 2 and (x, y + 2) not in self.hasVisited:
+                unvisitedNeighbors.append(self.SOUTH)
+
+            if x > 1 and (x - 2, y) not in self.hasVisited:
+                unvisitedNeighbors.append(self.WEST)
+
+            if x < GRID_SIZE - 2 and (x + 2, y) not in self.hasVisited:
+                unvisitedNeighbors.append(self.EAST)
+
+            if len(unvisitedNeighbors) == 0:
+                # BASE CASE
+                # All neighboring spaces have been visited, so this is a
+                # dead end. Backtrack to an earlier space:
+                return
+            else:
+                # RECURSIVE CASE
+                # Randomly pick an unvisited neighbor to visit:
+                nextIntersection = random.choice(unvisitedNeighbors)
+
+                # Move the mark to an unvisited neighboring space:
+
+                if nextIntersection == self.NORTH:
+                    nextX = x
+                    nextY = y - 2
+                    if 0 <= x < GRID_SIZE and 0 <= y - 1 < GRID_SIZE:
+                        self.grid[x][y - 1] = self.EMPTY  # Connecting hallway.
+                elif nextIntersection == self.SOUTH:
+                    nextX = x
+                    nextY = y + 2
+                    if 0 <= x < GRID_SIZE and 0 <= y + 1 < GRID_SIZE:
+                        self.grid[x][y + 1] = self.EMPTY  # Connecting hallway.
+                elif nextIntersection == self.WEST:
+                    nextX = x - 2
+                    nextY = y
+                    if 0 <= x - 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
+                        self.grid[x - 1][y] = self.EMPTY  # Connecting hallway.
+                elif nextIntersection == self.EAST:
+                    nextX = x + 2
+                    nextY = y
+                    if 0 <= x + 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
+                        self.grid[x + 1][y] = self.EMPTY  # Connecting hallway.
+
+                self.hasVisited.append((nextX, nextY))  # Mark as visited.
+                self.visit(nextX, nextY)  # Recursively visit this space.
+
+    def _add_dead_end_paths(self):
+        """Add dummy paths that lead to dead ends for explore mode"""
+        # Find all passable cells (cells that are not walls)
+        passable_cells = []
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                if (i, j) != self.start and (i, j) != self.goal:
+                    if self.grid[i][j] != self.WALL:
+                        passable_cells.append((i, j))
+
+        if len(passable_cells) == 0:
+            return
+
+        # Create 5-10 dead-end paths
+        num_dead_ends = random.randint(5, 10)
+        dead_ends_created = 0
+        attempts = 0
+        max_attempts = num_dead_ends * 20
+
+        while dead_ends_created < num_dead_ends and attempts < max_attempts:
+            attempts += 1
+
+            # Pick a random passable cell as the starting point for a dead-end branch
+            if not passable_cells:
+                break
+
+            branch_start = random.choice(passable_cells)
+            x, y = branch_start
+
+            # Check if this cell has a wall neighbor we can extend into
+            # Try to find a direction where we can create a dead-end path
+            directions = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+            random.shuffle(directions)
+
+            path_created = False
+            for dx, dy in directions:
+                # Check if we can extend in this direction
+                # We'll create a path 3-6 cells long
+                path_length = random.randint(3, 6)
+                can_create = True
+                path_cells = []
+
+                # Check if all cells in the path are walls (so we can carve them)
+                for step in range(1, path_length + 1):
+                    nx, ny = x + dx * step, y + dy * step
+                    if not (0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE):
+                        can_create = False
+                        break
+                    if (nx, ny) == self.start or (nx, ny) == self.goal:
+                        can_create = False
+                        break
+                    # For the first cell, it should be adjacent to a passable cell
+                    if step == 1:
+                        # Check if this cell is a wall (we'll carve it)
+                        if self.grid[nx][ny] != self.WALL:
+                            can_create = False
+                            break
+                    else:
+                        # Subsequent cells should be walls
+                        if self.grid[nx][ny] != self.WALL:
+                            can_create = False
+                            break
+                    path_cells.append((nx, ny))
+
+                if can_create and len(path_cells) > 0:
+                    # Carve out the dead-end path
+                    for px, py in path_cells:
+                        self.grid[px][py] = self.EMPTY
+                    path_created = True
+                    dead_ends_created += 1
+                    break
+
+            if not path_created:
+                continue
+
+    def _narrow_paths(self):
+        """Add walls to narrow paths in explore mode by blocking some cells"""
+        # Find all passable cells
+        passable_cells = []
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                if (i, j) != self.start and (i, j) != self.goal:
+                    if self.grid[i][j] != self.WALL:
+                        passable_cells.append((i, j))
+
+        if len(passable_cells) == 0:
+            return
+
+        # Calculate how many cells to convert to walls (about 15-25% of passable cells)
+        num_to_narrow = int(len(passable_cells) * random.uniform(0.15, 0.25))
+
+        # Get the path from start to goal to ensure we don't block it
+        try:
+            path_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+            critical_path = set(path_result.path) if path_result.path else set()
+        except:
+            critical_path = set()
+
+        # Randomly select cells to convert to walls, avoiding critical path
+        cells_to_narrow = []
+        attempts = 0
+        max_attempts = num_to_narrow * 10
+
+        while len(cells_to_narrow) < num_to_narrow and attempts < max_attempts:
+            attempts += 1
+            cell = random.choice(passable_cells)
+
+            # Don't block critical path cells
+            if cell in critical_path:
+                continue
+
+            # Don't block cells adjacent to start or goal
+            if (abs(cell[0] - self.start[0]) + abs(cell[1] - self.start[1]) <= 1 or
+                abs(cell[0] - self.goal[0]) + abs(cell[1] - self.goal[1]) <= 1):
+                continue
+
+            # Check if blocking this cell would disconnect the maze
+            # Temporarily block it and check if path still exists
+            original_terrain = self.grid[cell[0]][cell[1]]
+            self.grid[cell[0]][cell[1]] = self.WALL
+
+            # Verify path still exists
+            try:
+                test_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+                if test_result.path and len(test_result.path) > 0:
+                    # Path still exists, this cell is safe to block
+                    cells_to_narrow.append(cell)
+                else:
+                    # Would block path, revert
+                    self.grid[cell[0]][cell[1]] = original_terrain
+            except:
+                # If pathfinding fails, revert
+                self.grid[cell[0]][cell[1]] = original_terrain
+
+        # All selected cells are already converted to walls in the test above
+        # So we're done - the walls are already in place
+
+    def init_dynamic_maze(self):
+        """Initialize maze for dynamic mode with guaranteed path and initial walls.
+        Creates a winding maze path instead of a direct obvious path."""
+        # Step 1: Initialize all cells to WALL (LAVA) - start with walls everywhere
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                if (i, j) == self.start or (i, j) == self.goal:
+                    continue
+                self.grid[i][j] = self.WALL
+
+        # Step 2: Create a winding maze path using visit() function (like regular maze)
+        # This creates a complex maze structure, not a direct path
+        self.hasVisited = [(1, 1)]  # Start by visiting the top-left corner
+        self.visit(1, 1)
+
+        # Step 3: Verify a path exists from start to goal
+        result = self.a_star(tuple(self.start), self.goal, "manhattan")
+        if not result.path or len(result.path) == 0:
+            # If no path exists after maze generation, create a minimal winding path
+            # Use a more indirect approach - create path in segments with turns
+            self._create_winding_path()
+
+        # Step 4: Add more walls to reach target wall density (50% of cells)
+        # Get the current path to avoid blocking it
+        path_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+        current_path = set(path_result.path) if path_result.path else set()
+
+        # Count current walls
+        current_wall_count = 0
+        for i in range(GRID_SIZE):
+            for j in range(GRID_SIZE):
+                if self.grid[i][j] == TerrainType.LAVA:
+                    current_wall_count += 1
+
+        # Target: 50% of cells as walls
+        target_walls = (GRID_SIZE * GRID_SIZE) // 2
+        walls_needed = max(0, target_walls - current_wall_count)
+
+        # Add walls to random cells not on the path
+        wall_count = 0
+        attempts = 0
+        max_attempts = walls_needed * 10
+
+        while wall_count < walls_needed and attempts < max_attempts:
+            attempts += 1
+            x = random.randint(0, GRID_SIZE - 1)
+            y = random.randint(0, GRID_SIZE - 1)
+            pos = (x, y)
+
+            if (pos not in current_path and
+                pos != self.start and pos != self.goal and
+                self.grid[x][y] != TerrainType.LAVA):
+                # Temporarily add wall and verify path still exists
+                original = self.grid[x][y]
+                self.grid[x][y] = TerrainType.LAVA
+
+                # Verify path still exists
+                test_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+                if test_result.path and len(test_result.path) > 0:
+                    # Path exists, keep the wall
+                    wall_count += 1
+                    current_path = set(test_result.path)  # Update path
+                else:
+                    # Would block path, revert
+                    self.grid[x][y] = original
+
+        # Add checkpoints in strategic locations (not in explore mode or dynamic mode)
+        self.checkpoints = []
+        if self.mode != GameMode.EXPLORE and self.mode != GameMode.DYNAMIC:
+            if self.mode == GameMode.MULTI_GOAL:
+                num_checkpoints = 3
+            else:
+                num_checkpoints = 2
+
+            for _ in range(num_checkpoints):
+                attempts = 0
+                while attempts < 50:
+                    x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
+                    if (x, y) != self.start and (x, y) != self.goal:
+                        # Verify checkpoint is reachable
+                        checkpoint_result = self.a_star(tuple(self.start), (x, y), "manhattan")
+                        if checkpoint_result.path and len(checkpoint_result.path) > 0:
+                            if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
+                                self.checkpoints.append((x, y))
+                                break
+                    attempts += 1
+
+    def _create_winding_path(self):
+        """Create a winding path from start to goal (not direct)"""
+        # Create a path with multiple turns to make it less obvious
+        start_x, start_y = self.start[0], self.start[1]
+        goal_x, goal_y = self.goal[0], self.goal[1]
+
+        # Ensure start and goal are passable
+        self.grid[start_x][start_y] = TerrainType.GRASS
+        self.grid[goal_x][goal_y] = TerrainType.GRASS
+
+        # Create a winding path with intermediate waypoints
+        # Use 2-3 waypoints to create a non-direct path
+        waypoints = []
+
+        # Calculate midpoints with some randomness
+        mid_x1 = (start_x + goal_x) // 2 + random.randint(-3, 3)
+        mid_y1 = start_y + random.randint(-2, 2)
+        mid_x2 = goal_x + random.randint(-2, 2)
+        mid_y2 = (start_y + goal_y) // 2 + random.randint(-3, 3)
+
+        # Clamp waypoints to grid bounds
+        mid_x1 = max(1, min(GRID_SIZE - 2, mid_x1))
+        mid_y1 = max(1, min(GRID_SIZE - 2, mid_y1))
+        mid_x2 = max(1, min(GRID_SIZE - 2, mid_x2))
+        mid_y2 = max(1, min(GRID_SIZE - 2, mid_y2))
+
+        waypoints = [(mid_x1, mid_y1), (mid_x2, mid_y2)]
+
+        # Create path segments: start -> waypoint1 -> waypoint2 -> goal
+        path_points = [(start_x, start_y)] + waypoints + [(goal_x, goal_y)]
+
+        # Connect each segment
+        for i in range(len(path_points) - 1):
+            x1, y1 = path_points[i]
+            x2, y2 = path_points[i + 1]
+
+            # Create path with some randomness (not perfectly straight)
+            # Horizontal segment
+            start_x_seg, end_x_seg = min(x1, x2), max(x1, x2)
+            for x in range(start_x_seg, end_x_seg + 1):
+                if 0 <= x < GRID_SIZE and 0 <= y1 < GRID_SIZE:
+                    if (x, y1) != self.start and (x, y1) != self.goal:
+                        self.grid[x][y1] = TerrainType.GRASS
+
+            # Vertical segment
+            start_y_seg, end_y_seg = min(y1, y2), max(y1, y2)
+            for y in range(start_y_seg, end_y_seg + 1):
+                if 0 <= x2 < GRID_SIZE and 0 <= y < GRID_SIZE:
+                    if (x2, y) != self.start and (x2, y) != self.goal:
+                        self.grid[x2][y] = TerrainType.GRASS
 
     def get_neighbors(self, pos: Tuple[int, int]) -> List[Tuple[int, int]]:
         """Get valid neighbors for a position"""
@@ -2912,7 +3276,7 @@ class MazeRunner:
                 self.draw_countdown()
             
             # Draw loading screen on top of everything if restarting
-            self.draw_loading_screen()
+            self.draw_loading_screen() 
             
             # Draw pause overlay on top of everything if paused
             self.draw_pause_overlay()
