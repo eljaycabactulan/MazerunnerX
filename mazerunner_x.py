@@ -302,9 +302,16 @@ class MazeRunner:
         
         # Optional Features (Extensions)
         self.fog_of_war = False
+        # Hint system: available in all modes except AI Duel
+        self.hint_active = False
+        self.hint_position = None  # Stores the next suggested move (single cell)
+        # Energy system: only available in explore mode, max 50
         self.energy_system = False
-        self.player_energy = 100.0
-        self.max_energy = 100.0
+        if self.mode == GameMode.EXPLORE:
+            self.max_energy = 50.0
+        else:
+            self.max_energy = 100.0
+        self.player_energy = self.max_energy
         self.energy_drain_rate = 0.1
         self.rewards_active = False
         self.active_rewards = {}  # pos -> (time_remaining, cost_reduction)
@@ -870,16 +877,23 @@ class MazeRunner:
                 terrain_cost = self.get_terrain_cost((new_x, new_y))
                 self.player_cost += terrain_cost
                 
-                # Energy system
-                if self.energy_system:
-                    energy_cost = terrain_cost * 0.5
+                # Energy system (explore mode only)
+                if self.energy_system and self.mode == GameMode.EXPLORE:
+                    energy_cost = terrain_cost  # Use full path cost in explore mode
                     if self.player_energy < energy_cost:
                         return  # Can't move without energy
                     self.player_energy -= energy_cost
+                    # Check for game over if energy runs out
+                    if self.player_energy <= 0:
+                        self.game_over = True
+                        self.winner = "AI"
+                        self.game_over_reason = "Out of energy"
                 
                 self.player_pos = [new_x, new_y]
                 self.player_path.append(tuple(self.player_pos))
                 self._record_trail(self.player_trail, tuple(self.player_pos))
+                # Clear hint when player moves
+                self.hint_position = None
                 self.last_player_positions.append(tuple(self.player_pos))
                 # Update player direction for Pacman facing
                 self.player_direction = (dx, dy)
@@ -1327,6 +1341,19 @@ class MazeRunner:
                                      special_flags=pygame.BLEND_ADD)
                     self.screen.blit(circle_surf, (x+3, y+3))
                 
+                # Draw hint (next suggested move) - orange glow
+                if self.hint_active and self.hint_position and pos == self.hint_position:
+                    # Draw pulsing orange glow for the hint cell
+                    hint_alpha = int(150 + 80 * self.anim_manager.pulse(1.5))
+                    # Create glow overlay (regular surface, not SRCALPHA)
+                    hint_glow = pygame.Surface((CELL_SIZE, CELL_SIZE))
+                    # Orange color (RGB)
+                    orange_color = (255, 165, 0)  # Orange
+                    # Fill with orange, then set alpha for blitting
+                    hint_glow.fill(orange_color)
+                    hint_glow.set_alpha(hint_alpha)
+                    self.screen.blit(hint_glow, (x, y))
+                
                 # Cell border
                 pygame.draw.rect(self.screen, LIGHT_BG, (x, y, CELL_SIZE, CELL_SIZE), 1)
         
@@ -1735,11 +1762,16 @@ class MazeRunner:
         # Only show checkpoints if not in explore mode
         if self.mode != GameMode.EXPLORE:
             player_lines.append(f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}")
-        if self.energy_system:
-            player_lines.append(f"Energy: {self.player_energy:.0f}/{self.max_energy:.0f}")
+        # Energy only shown in explore mode
+        if self.mode == GameMode.EXPLORE and self.energy_system:
+            player_lines.append(f"Energy: {self.player_energy:.1f}/{self.max_energy:.0f}")
         if self.mode == GameMode.AI_DUEL:
             player_lines.append(f"Duel: {'Blind' if self.blind_duel else 'Normal'}")
         self._draw_side_card(player_rect, "PLAYER STATS", player_lines, (188, 104, 48))
+        
+        # Draw energy bar in explore mode
+        if self.mode == GameMode.EXPLORE and self.energy_system:
+            self._draw_energy_bar(player_rect, player_lines)
 
         controls = [
             "Arrow Keys - Move",
@@ -1747,16 +1779,23 @@ class MazeRunner:
             "SPACE - Compute Path",
             "V - Toggle Path",
             "P - Music",
-            "D - Debug View",
             "A - Change Algorithm",
             "R - Restart",
-            "H - Hint",
             "F - Fog of War",
-            "E - Energy",
             "C - Compare",
             "ESC - Pause",
             "F11 - Fullscreen"
         ]
+        # Replace "D - Debug View" with "E - Enable Energy Fuel" in explore mode
+        if self.mode == GameMode.EXPLORE:
+            # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
+            controls.insert(5, "E - Enable Energy Fuel")
+        else:
+            # Add "D - Debug View" for non-explore modes
+            controls.insert(5, "D - Debug View")
+        # Add "H - Hint" for all modes except AI Duel
+        if self.mode != GameMode.AI_DUEL:
+            controls.insert(8, "H - Hint")
         next_top = player_rect.bottom + 20
 
         if self.mode == GameMode.AI_DUEL:
@@ -1836,6 +1875,45 @@ class MazeRunner:
                 continue
             text = body_font.render(line, True, TEXT_WHITE)
             self.screen.blit(text, (rect.x + 18, rect.y + 60 + idx * 22))
+
+    def _draw_energy_bar(self, card_rect: pygame.Rect, lines):
+        """Draw energy bar in Player Stats card for explore mode."""
+        # Calculate position below the last line of text
+        bar_y = card_rect.y + 60 + len(lines) * 22 + 8
+        bar_x = card_rect.x + 18
+        bar_width = card_rect.width - 36
+        bar_height = 12
+        
+        # Background bar
+        bg_rect = pygame.Rect(bar_x, bar_y, bar_width, bar_height)
+        pygame.draw.rect(self.screen, (40, 40, 50), bg_rect, border_radius=6)
+        
+        # Calculate energy percentage
+        energy_pct = max(0, min(100, (self.player_energy / self.max_energy) * 100))
+        fill_width = int(bar_width * (energy_pct / 100))
+        
+        # Color based on energy level
+        if energy_pct > 50:
+            energy_color = SUCCESS
+        elif energy_pct > 25:
+            energy_color = WARNING
+        else:
+            energy_color = DANGER
+        
+        # Fill bar
+        if fill_width > 0:
+            fill_rect = pygame.Rect(bar_x, bar_y, fill_width, bar_height)
+            pygame.draw.rect(self.screen, energy_color, fill_rect, border_radius=6)
+            
+            # Add subtle glow effect
+            glow_surf = pygame.Surface((fill_width, bar_height), pygame.SRCALPHA)
+            for i in range(fill_width):
+                alpha = int(60 * (1 - abs(i - fill_width/2) / (fill_width/2)))
+                pygame.draw.line(glow_surf, (*energy_color, alpha), (i, 0), (i, bar_height))
+            self.screen.blit(glow_surf, (bar_x, bar_y))
+        
+        # Border
+        pygame.draw.rect(self.screen, (255, 255, 255, 100), bg_rect, width=1, border_radius=6)
 
     def _draw_bottom_badges(self):
         total_width = GRID_SIZE * CELL_SIZE
@@ -2258,19 +2336,24 @@ class MazeRunner:
             "SPACE - Compute Path",
             "V - Toggle Path",
             "P - Music",
-            "D - Debug View",
             "A - Algorithm",
             "R - Reset",
-            "H - Hint",
-            "F - Fog of War",
-            "E - Energy",
-            "C - Compare",
             "ESC - Pause",
             "F11 - Fullscreen"
         ]
 
         if self.mode == GameMode.AI_DUEL:
             controls = [ctrl for ctrl in controls if not ctrl.startswith("F -")]
+        # Replace "D - Debug View" with "E - Enable Energy Fuel" in explore mode
+        if self.mode == GameMode.EXPLORE:
+            # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
+            controls.insert(5, "E - Enable Energy Fuel")
+        else:
+            # Add "D - Debug View" for non-explore modes
+            controls.insert(5, "D - Debug View")
+        # Add "H - Hint" for all modes except AI Duel
+        if self.mode != GameMode.AI_DUEL:
+            controls.insert(8, "H - Hint")
         
         # Calculate available space
         remaining_space = WINDOW_HEIGHT - y_offset - 20
@@ -2637,12 +2720,29 @@ class MazeRunner:
                         except Exception:
                             pass
                     elif event.key == pygame.K_h:
-                        # Hint system
-                        result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                        if result.path and len(result.path) > 1:
-                            self.show_ai_path = True
-                            self.ai_path = result.path
-                            self.pathfinding_result = result
+                        # Hint system (not available in AI Duel)
+                        if self.mode != GameMode.AI_DUEL:
+                            self.hint_active = not self.hint_active
+                            if self.hint_active:
+                                # Calculate next best move using current algorithm
+                                if self.algorithm == Algorithm.DIJKSTRA:
+                                    result = self.dijkstra(tuple(self.player_pos), self.goal)
+                                elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
+                                elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                                    result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
+                                else:
+                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                
+                                # Store only the next cell (second position in path, first is current position)
+                                if result.path and len(result.path) > 1:
+                                    self.hint_position = result.path[1]
+                                else:
+                                    self.hint_position = None
+                            else:
+                                self.hint_position = None
                     elif event.key == pygame.K_a:
                         # Cycle through algorithms (excluding MULTI_GOAL)
                         algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
@@ -2650,6 +2750,22 @@ class MazeRunner:
                         self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
                         if self.show_ai_path or self.mode == GameMode.AI_DUEL:
                             self.compute_ai_path()
+                        # Recalculate hint if active
+                        if self.hint_active and self.mode != GameMode.AI_DUEL:
+                            if self.algorithm == Algorithm.DIJKSTRA:
+                                result = self.dijkstra(tuple(self.player_pos), self.goal)
+                            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                                result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
+                            elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                                result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
+                            else:
+                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                            if result.path and len(result.path) > 1:
+                                self.hint_position = result.path[1]
+                            else:
+                                self.hint_position = None
                     elif event.key == pygame.K_r:
                         # Start restart process with loading screen, then return to home screen
                         self.restarting = True
@@ -2662,10 +2778,11 @@ class MazeRunner:
                         if self.mode != GameMode.AI_DUEL:
                             self.fog_of_war = not self.fog_of_war
                     elif event.key == pygame.K_e:
-                        # Toggle energy system
-                        self.energy_system = not self.energy_system
-                        if self.energy_system:
-                            self.player_energy = self.max_energy
+                        # Toggle energy system (explore mode only)
+                        if self.mode == GameMode.EXPLORE:
+                            self.energy_system = not self.energy_system
+                            if self.energy_system:
+                                self.player_energy = self.max_energy
                     elif event.key == pygame.K_c:
                         # Toggle algorithm comparison
                         self.algorithm_comparison = not self.algorithm_comparison
@@ -2676,8 +2793,8 @@ class MazeRunner:
             if not self.paused:
                 self.update_rewards()
                 
-                # Energy drain
-                if self.energy_system and not self.game_over:
+                # Energy drain (only for non-explore modes)
+                if self.energy_system and not self.game_over and self.mode != GameMode.EXPLORE:
                     self.player_energy = max(0, self.player_energy - self.energy_drain_rate * dt * 60)
                     if self.player_energy <= 0:
                         self.game_over = True
