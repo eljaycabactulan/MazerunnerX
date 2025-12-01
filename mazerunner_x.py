@@ -49,6 +49,17 @@ TEXT_DARK = (100, 116, 139)
 # GLOBAL LOADERS
 # ============================================================================
 
+def resource_path(relative_path: str) -> str:
+    """Get absolute path to resource, works for dev and PyInstaller exe."""
+    try:
+        # PyInstaller creates a temp folder and stores path in _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        # Running as script, use current directory
+        base_path = os.path.abspath(os.path.dirname(__file__))
+    return os.path.join(base_path, relative_path)
+
+
 _loading_font_cache: Dict[int, pygame.font.Font] = {}
 
 
@@ -56,7 +67,7 @@ def _get_loading_font(size: int) -> pygame.font.Font:
     """Retrieve cached font for loading overlay."""
     if size not in _loading_font_cache:
         try:
-            font_path = os.path.join('assets', 'font.ttf')
+            font_path = resource_path(os.path.join('assets', 'font.ttf'))
             _loading_font_cache[size] = pygame.font.Font(font_path, size)
         except Exception:
             _loading_font_cache[size] = pygame.font.SysFont("freesansbold", size)
@@ -243,7 +254,7 @@ class MazeRunner:
         self._init_fonts()
         # Load or generate background
         try:
-            bg_path = os.path.join('assets', 'background.png')
+            bg_path = resource_path(os.path.join('assets', 'background.png'))
             if os.path.exists(bg_path):
                 bg_image = pygame.image.load(bg_path).convert()
                 self.background = pygame.transform.smoothscale(bg_image, (WINDOW_WIDTH, WINDOW_HEIGHT))
@@ -428,7 +439,7 @@ class MazeRunner:
         """Initialize font system with fallbacks"""
         def load_font_candidate(filename: str, size: int, fallback: Optional[str] = None):
             if filename:
-                candidate = os.path.join('assets', 'fonts', filename)
+                candidate = resource_path(os.path.join('assets', 'fonts', filename))
                 if os.path.exists(candidate):
                     try:
                         return pygame.font.Font(candidate, size)
@@ -441,7 +452,7 @@ class MazeRunner:
                     pass
             return pygame.font.Font(None, size)
 
-        font_path = os.path.join('assets', 'font.ttf')
+        font_path = resource_path(os.path.join('assets', 'font.ttf'))
         self.countdown_font_path_original = font_path if os.path.exists(font_path) else None
         # Use alternate system font for countdown to ensure all digits render
         self.countdown_font_name = "freesansbold"

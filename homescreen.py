@@ -9,9 +9,20 @@ from button import Button
 import mazerunner_x
 
 
+def resource_path(relative_path: str) -> str:
+    """Get absolute path to resource, works for dev and PyInstaller exe."""
+    try:
+        # PyInstaller creates a temp folder and stores path in _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        # Running as script, use current directory
+        base_path = os.path.abspath(os.path.dirname(__file__))
+    return os.path.join(base_path, relative_path)
+
+
 def get_font(size):  # Returns Press-Start-2P in the desired size with fallback
     try:
-        return pygame.font.Font("assets/font.ttf", size)
+        return pygame.font.Font(resource_path("assets/font.ttf"), size)
     except Exception:
         return pygame.font.SysFont("freesansbold", size)
 
@@ -30,7 +41,7 @@ class HomeScreen:
 
         # Music settings
         # Accept several candidate filenames or any audio file placed in `assets/music/`
-        self.music_dir = os.path.join("assets", "music")
+        self.music_dir = resource_path(os.path.join("assets", "music"))
         self.music_path = None
         self.music_available = False
         try:
@@ -40,19 +51,19 @@ class HomeScreen:
 
         # Load assets once (safe fallbacks)
         try:
-            self.play_img = pygame.image.load("assets/Play Rect.png").convert_alpha()
+            self.play_img = pygame.image.load(resource_path("assets/Play Rect.png")).convert_alpha()
         except Exception:
             self.play_img = None
         try:
-            self.quit_img = pygame.image.load("assets/Quit Rect.png").convert_alpha()
+            self.quit_img = pygame.image.load(resource_path("assets/Quit Rect.png")).convert_alpha()
         except Exception:
             self.quit_img = None
         try:
-            self.mode_img = pygame.image.load("assets/Mode Rect.png").convert_alpha()
+            self.mode_img = pygame.image.load(resource_path("assets/Mode Rect.png")).convert_alpha()
         except Exception:
             self.mode_img = None
         try:
-            self.back_img = pygame.image.load("assets/Quit Rect.png").convert_alpha()
+            self.back_img = pygame.image.load(resource_path("assets/Quit Rect.png")).convert_alpha()
         except Exception:
             self.back_img = None
 
@@ -62,9 +73,9 @@ class HomeScreen:
         # Load a menu background image if available, otherwise generate placeholder
         try:
             # Prefer a dedicated menu background, fallback to generic background
-            bg_path = "assets/menu_background.png"
+            bg_path = resource_path("assets/menu_background.png")
             if not os.path.exists(bg_path):
-                bg_path = "assets/background.png"
+                bg_path = resource_path("assets/background.png")
 
             if os.path.exists(bg_path):
                 bg_img = pygame.image.load(bg_path).convert()

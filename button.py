@@ -96,8 +96,21 @@ class Button:
         # Sound effects (optional). Place WAV files in assets/sfx/
         self.hover_sound = None
         try:
-            sfx_dir = os.path.join('assets', 'sfx')
-            hover_path = os.path.join(sfx_dir, 'button_hover.wav')
+            # Import resource_path from mazerunner_x if available, otherwise define locally
+            try:
+                from mazerunner_x import resource_path
+            except ImportError:
+                def resource_path(relative_path: str) -> str:
+                    import sys
+                    try:
+                        base_path = sys._MEIPASS
+                    except Exception:
+                        import os
+                        base_path = os.path.abspath(os.path.dirname(__file__))
+                    return os.path.join(base_path, relative_path)
+            
+            sfx_dir = resource_path(os.path.join('assets', 'sfx'))
+            hover_path = resource_path(os.path.join('assets', 'sfx', 'button_hover.wav'))
             # Initialize mixer if not already
             try:
                 if not pygame.mixer.get_init():
