@@ -1,9 +1,4 @@
 __pycache__/
-
-
-# PyInstaller build artifacts
-build/
-
-*.spec
-
+.vercel/
+node_modules/
 

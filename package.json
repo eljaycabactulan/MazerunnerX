@@ -1,5 +1,5 @@
 {
-  "name": "mazerunner",
-  "version": "1.0.0",
-  "description": "MazeRunner X - A Pygame desktop application"
+  "dependencies": {
+    "vercel": "^48.12.0"
+  }
 }
