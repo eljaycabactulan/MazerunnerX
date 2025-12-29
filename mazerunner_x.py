@@ -542,16 +542,17 @@ class MazeRunner:
             "top"      # Third pass: traverse through top part
         ]
         
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
         for section in vertical_sections:
             # Reset visited list for each carving pass to allow new paths
             self.hasVisited = [self.start]
             # Start all paths from the start position
-            if (0 < self.start[0] < GRID_ROWS - 1 and 0 < self.start[1] < GRID_COLS - 1):
+            if (0 < self.start[0] < grid_rows - 1 and 0 < self.start[1] < grid_cols - 1):
                 self.visit_with_section_bias(self.start[0], self.start[1], section)
 
         # Step 3: Assign terrain types to carved cells (cells that are not WALL)
-        grid_rows = len(self.grid)
-        grid_cols = len(self.grid[0])
         for i in range(grid_rows):
             for j in range(grid_cols):
                 if (i, j) == self.start or (i, j) == self.goal:
@@ -1721,9 +1722,11 @@ class MazeRunner:
         """Get valid neighbors for a position"""
         x, y = pos
         neighbors = []
+        grid_cols = len(self.grid[0])
+        grid_rows = len(self.grid)
         for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
             nx, ny = x + dx, y + dy
-            if 0 <= nx < GRID_COLS and 0 <= ny < GRID_ROWS:
+            if 0 <= nx < grid_cols and 0 <= ny < grid_rows:
                 if self.grid[ny][nx] != TerrainType.LAVA:
                     neighbors.append((nx, ny))
         return neighbors
@@ -2920,6 +2923,11 @@ class MazeRunner:
         if self.blind_duel:
             visible_cells = self._compute_blind_visible_cells()
         
+        # Set up clipping region to prevent overflow on right and bottom edges
+        clip_rect = pygame.Rect(GRID_LEFT_PADDING, GRID_TOP_PADDING, grid_width, grid_height)
+        old_clip = self.screen.get_clip()
+        self.screen.set_clip(clip_rect)
+        
         # Grid background
         self.draw_rounded_rect(self.screen, (GRID_LEFT_PADDING, GRID_TOP_PADDING, grid_width, grid_height), 
                               CARD_BG, 12, 2, LIGHT_BG)
@@ -3321,6 +3329,9 @@ class MazeRunner:
                                        (j * CELL_SIZE, i * CELL_SIZE, CELL_SIZE, CELL_SIZE))
             
             self.screen.blit(fog_surface, (GRID_LEFT_PADDING, GRID_TOP_PADDING))
+        
+        # Restore original clip region
+        self.screen.set_clip(old_clip)
 
     def _compute_blind_visible_cells(self) -> Set[Tuple[int, int]]:
         """Cells that stay illuminated during blind duel."""
