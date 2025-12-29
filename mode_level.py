@@ -27,10 +27,14 @@ def draw_level_panel(game, screen, panel_x, panel_width, badge_y, badge_height):
     content_bottom = GRID_TOP_PADDING + grid_rows * cell_size
     content_height = content_bottom - content_top
     
-    # Level mode layout - Player: 28%, Controls: 47%, Terrain: 25%
-    base_player_height = max(60, int(content_height * 0.28))
-    controls_height = max(90, int(content_height * 0.47))
-    player_height = base_player_height
+    # Level mode layout - increase player height to fit more stats
+    # Add extra height when toggle path is active for Algo Speed
+    base_player_height = max(100, int(content_height * 0.32))
+    if game.show_ai_path:
+        player_height = base_player_height + 20  # Extra space for Algo Speed
+    else:
+        player_height = base_player_height
+    controls_height = max(90, int(content_height * 0.43))
     terrain_height = content_bottom - (content_top + player_height + controls_height)
     terrain_height = max(65, min(terrain_height, int(content_height * 0.25)))
     
@@ -47,6 +51,9 @@ def draw_level_panel(game, screen, panel_x, panel_width, badge_y, badge_height):
     # Get grid size
     grid_size = f"{len(game.grid)}x{len(game.grid[0])}"
     
+    # Get token requirement for current level
+    required_tokens = game.level_token_counts.get(game.current_level, 0)
+    
     # Draw Player Stats Card
     player_rect = pygame.Rect(panel_x + 15, content_top, card_width, player_height)
     player_lines = [
@@ -57,6 +64,13 @@ def draw_level_panel(game, screen, panel_x, panel_width, badge_y, badge_height):
         f"Path Length: {len(game.player_path)}",
         f"Total Cost: {game.player_cost:.1f}"
     ]
+    # Show tokens collected for Medium and Hard levels
+    if required_tokens > 0:
+        player_lines.insert(3, f"Tokens: {len(game.visited_checkpoints)}/{required_tokens}")
+    # Show Algo Speed when toggle path is active
+    if game.show_ai_path and game.pathfinding_result:
+        algo_speed = game.pathfinding_result.computation_time
+        player_lines.append(f"Algo Speed: {algo_speed:.2f}ms")
     game._draw_side_card(player_rect, "PLAYER STATS", player_lines, (188, 104, 48))
     
     # Draw Controls Card

@@ -50,6 +50,10 @@ def draw_multi_goal_panel(game, screen, panel_x, panel_width, badge_y, badge_hei
         f"Total Cost: {game.player_cost:.1f}",
         f"Checkpoints: {len(game.visited_checkpoints)}/{len(game.checkpoints)}"
     ]
+    # Show Algo Speed when toggle path is active
+    if game.show_ai_path and game.pathfinding_result:
+        algo_speed = game.pathfinding_result.computation_time
+        player_lines.append(f"Algo Speed: {algo_speed:.2f}ms")
     if game.energy_system:
         player_lines.append(f"Energy: {game.player_energy:.1f}/{game.max_energy:.0f}")
     

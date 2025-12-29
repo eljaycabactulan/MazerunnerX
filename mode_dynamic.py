@@ -24,9 +24,16 @@ def draw_dynamic_panel(game, screen, panel_x, panel_width, badge_y, badge_height
     content_bottom = GRID_TOP_PADDING + GRID_ROWS * CELL_SIZE
     content_height = content_bottom - content_top
     
-    # Dynamic mode layout (similar to explore but may have different content)
-    player_height = max(55, int(content_height * 0.20))
-    controls_height = max(100, int(content_height * 0.55))
+    # Dynamic mode layout - increase player height to fit more stats
+    # Add extra height when toggle path is active for Algo Speed
+    base_player_height = max(80, int(content_height * 0.28))
+    if game.show_ai_path:
+        player_height = base_player_height + 20  # Extra space for Algo Speed
+    else:
+        player_height = base_player_height
+    if game.energy_system:
+        player_height += 25  # Extra space for energy bar
+    controls_height = max(100, int(content_height * 0.47))
     terrain_height = content_bottom - (content_top + player_height + controls_height)
     terrain_height = max(65, min(terrain_height, int(content_height * 0.25)))
     
@@ -44,6 +51,10 @@ def draw_dynamic_panel(game, screen, panel_x, panel_width, badge_y, badge_height
         f"Total Cost: {game.player_cost:.1f}",
         f"Checkpoints: {len(game.visited_checkpoints)}/{len(game.checkpoints)}"
     ]
+    # Show Algo Speed when toggle path is active
+    if game.show_ai_path and game.pathfinding_result:
+        algo_speed = game.pathfinding_result.computation_time
+        player_lines.append(f"Algo Speed: {algo_speed:.2f}ms")
     if game.energy_system:
         player_lines.append(f"Energy: {game.player_energy:.1f}/{game.max_energy:.0f}")
     

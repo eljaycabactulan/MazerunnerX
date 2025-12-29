@@ -46,10 +46,15 @@ def draw_ai_duel_panel(game, screen, panel_x, panel_width, badge_y, badge_height
     
     # Draw Player Stats Card
     player_rect = pygame.Rect(panel_x + 15, content_top, card_width, player_height)
+    # Get algorithm computation time
+    algo_speed = 0.0
+    if game.pathfinding_result and hasattr(game.pathfinding_result, 'computation_time'):
+        algo_speed = game.pathfinding_result.computation_time
     player_lines = [
         f"Position: ({game.player_pos[0]}, {game.player_pos[1]})",
         f"Path Length: {len(game.player_path)}",
         f"Total Cost: {game.player_cost:.1f}",
+        f"Algo Speed: {algo_speed:.2f}ms",
         f"Checkpoints: {len(game.visited_checkpoints)}/{len(game.checkpoints)}",
         f"Duel: {'Blind' if game.blind_duel else 'Normal'}"
     ]

@@ -267,6 +267,20 @@ class MazeRunner:
         self.level_grid_size = 25  # Start with Easy (25x25)
         self.level_cell_size = 32  # Will be calculated based on grid size
         
+        # Level-specific token requirements
+        self.level_token_counts = {1: 0, 2: 10, 3: 15}  # Easy: 0, Medium: 10, Hard: 15
+        
+        # Level instruction message system
+        self.level_instruction_active = False
+        self.level_instruction_text = ""
+        self.level_instruction_subtext = ""
+        
+        # Hard mode dynamic terrain
+        self.hard_mode_terrain_timer = 0
+        self.hard_mode_terrain_interval = 90  # frames (1.5 seconds at 60fps)
+        self.hard_mode_wall_timer = 0
+        self.hard_mode_wall_interval = 30  # frames (0.5 seconds at 60fps)
+        
         # Level announcement system
         self.level_announcement_active = False
         self.level_announcement_start_time = None
@@ -311,6 +325,7 @@ class MazeRunner:
         self.ai_pos = list(self.start)
         self.checkpoints = []
         self.visited_checkpoints = set()
+        self.ai_visited_checkpoints = set()  # Track AI's visited checkpoints for AI Duel mode
         
         # Path tracking
         self.player_path = [tuple(self.player_pos)]
@@ -335,6 +350,12 @@ class MazeRunner:
         else:
             self.algorithm = Algorithm.ASTAR_MANHATTAN
         self.pathfinding_result = None
+        
+        # Path animation state (for toggle path feature)
+        self.path_animation_active = False
+        self.path_animation_index = 0  # Current index in path being animated
+        self.path_animation_timer = 0.0  # Time since last circle appeared
+        self.path_animation_complete = False  # Whether animation is complete
         
         # Game mode for Explore
         self.ai_computing = False
@@ -416,7 +437,7 @@ class MazeRunner:
         
         # Dynamic wall changes (for dynamic mode)
         self.wall_change_timer = 0
-        self.wall_change_interval = 60  # frames - walls change every 1 second at 60fps to challenge and redirect the player
+        self.wall_change_interval = 30  # frames - walls change every 0.5 seconds at 60fps to challenge and redirect the player
         
         # Initialize maze
         if self.mode == GameMode.DYNAMIC:
@@ -573,7 +594,10 @@ class MazeRunner:
         self.checkpoints = []
         if self.mode != GameMode.EXPLORE:
             if self.mode == GameMode.MULTI_GOAL:
-                num_checkpoints = 3
+                num_checkpoints = 5  # 5 tokens for multi-goal mode
+            elif self.mode == GameMode.LEVEL:
+                # Level mode: tokens based on current level
+                num_checkpoints = self.level_token_counts.get(self.current_level, 0)
             else:
                 num_checkpoints = 2
             
@@ -581,12 +605,13 @@ class MazeRunner:
             grid_cols = len(self.grid[0])
             for _ in range(num_checkpoints):
                 attempts = 0
-                while attempts < 50:
-                    x = random.randint(3, grid_cols-4)
-                    y = random.randint(3, grid_rows-4)
-                    if (x, y) != self.start and (x, y) != self.goal:
-                        if self.grid[y][x] != TerrainType.LAVA and (x, y) not in self.checkpoints:
-                            self.checkpoints.append((x, y))
+                while attempts < 100:  # More attempts to find valid positions
+                    col = random.randint(3, grid_cols-4)
+                    row = random.randint(3, grid_rows-4)
+                    # Checkpoints stored as (row, col) to match start/goal format
+                    if (row, col) != self.start and (row, col) != self.goal:
+                        if self.grid[row][col] != TerrainType.LAVA and (row, col) not in self.checkpoints:
+                            self.checkpoints.append((row, col))
                             break
                     attempts += 1
 
@@ -1650,20 +1675,22 @@ class MazeRunner:
         self.checkpoints = []
         if self.mode != GameMode.EXPLORE and self.mode != GameMode.DYNAMIC:
             if self.mode == GameMode.MULTI_GOAL:
-                num_checkpoints = 3
+                num_checkpoints = 5  # 5 tokens for multi-goal mode
             else:
                 num_checkpoints = 2
 
             for _ in range(num_checkpoints):
                 attempts = 0
-                while attempts < 50:
-                    x, y = random.randint(3, GRID_ROWS-4), random.randint(3, GRID_ROWS-4)
-                    if (x, y) != self.start and (x, y) != self.goal:
-                        # Verify checkpoint is reachable
-                        checkpoint_result = self.a_star(tuple(self.start), (x, y), "manhattan")
+                while attempts < 100:  # More attempts to find valid positions
+                    row = random.randint(3, GRID_ROWS-4)
+                    col = random.randint(3, GRID_COLS-4)
+                    # Checkpoints stored as (row, col) to match start/goal format
+                    if (row, col) != self.start and (row, col) != self.goal:
+                        # Verify checkpoint is reachable (pathfinding uses (col, row))
+                        checkpoint_result = self.a_star((self.start[1], self.start[0]), (col, row), "manhattan")
                         if checkpoint_result.path and len(checkpoint_result.path) > 0:
-                            if self.grid[y][x] != TerrainType.LAVA and (x, y) not in self.checkpoints:
-                                self.checkpoints.append((x, y))
+                            if self.grid[row][col] != TerrainType.LAVA and (row, col) not in self.checkpoints:
+                                self.checkpoints.append((row, col))
                                 break
                     attempts += 1
 
@@ -2020,7 +2047,16 @@ class MazeRunner:
         # Convert goal from (row, col) to (col, row) for pathfinding
         goal_pos = (self.goal[1], self.goal[0])
         
-        if self.algorithm == Algorithm.DIJKSTRA:
+        # Check if Level mode with token requirements (use multi-goal search for toggle path)
+        required_tokens = self.level_token_counts.get(self.current_level, 0) if self.mode == GameMode.LEVEL else 0
+        unvisited_checkpoints = [cp for cp in self.checkpoints if cp not in self.visited_checkpoints]
+        
+        # Use multi-goal search if Level mode with tokens OR if MULTI_GOAL algorithm
+        if self.mode == GameMode.LEVEL and required_tokens > 0 and len(unvisited_checkpoints) > 0:
+            # Level mode with uncollected tokens: use multi-goal to guide through tokens
+            goals_list = [(g[1], g[0]) for g in unvisited_checkpoints] + [goal_pos]
+            result = self.multi_goal_search(start_pos, goals_list)
+        elif self.algorithm == Algorithm.DIJKSTRA:
             result = self.dijkstra(start_pos, goal_pos)
         elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
             result = self.a_star(start_pos, goal_pos, "manhattan")
@@ -2030,7 +2066,8 @@ class MazeRunner:
             result = self.bidirectional_a_star(start_pos, goal_pos)
         elif self.algorithm == Algorithm.MULTI_GOAL:
             # Convert checkpoints and goal from (row, col) to (col, row)
-            goals_list = [(g[1], g[0]) for g in self.checkpoints] + [goal_pos]
+            # Filter out already visited checkpoints so path doesn't guide to collected tokens
+            goals_list = [(g[1], g[0]) for g in unvisited_checkpoints] + [goal_pos]
             result = self.multi_goal_search(start_pos, goals_list)
         else:
             result = self.a_star(start_pos, goal_pos, "manhattan")
@@ -2180,17 +2217,18 @@ class MazeRunner:
                 # Update player direction for Pacman facing
                 self.player_direction = (dx, dy)
                 
-                # Recompute path if toggle path is active (for non-AI Duel modes)
-                if self.show_ai_path and self.mode != GameMode.AI_DUEL:
-                    self.compute_ai_path()
-                
-                # Check for checkpoint (not in explore mode)
+                # Check for checkpoint (not in explore mode) - do this BEFORE recomputing path
                 if self.mode != GameMode.EXPLORE and tuple(self.player_pos) in self.checkpoints:
                     if tuple(self.player_pos) not in self.visited_checkpoints:
                         self.visited_checkpoints.add(tuple(self.player_pos))
                         # Reward for checkpoint
                         if self.rewards_active:
                             self.active_rewards[tuple(self.player_pos)] = (300, 2)  # 5 seconds, -2 cost
+                
+                # Recompute path if toggle path is active (for non-AI Duel modes)
+                # This is done AFTER checking checkpoints so visited ones are excluded from path
+                if self.show_ai_path and self.mode != GameMode.AI_DUEL:
+                    self.compute_ai_path()
                 
                 # Check for goal
                 if tuple(self.player_pos) == self.goal:
@@ -2201,6 +2239,11 @@ class MazeRunner:
                     
                     # Level Mode progression
                     if self.mode == GameMode.LEVEL:
+                        # Check if all tokens collected for Medium and Hard levels
+                        required_tokens = self.level_token_counts.get(self.current_level, 0)
+                        if required_tokens > 0 and len(self.visited_checkpoints) < required_tokens:
+                            return  # Must collect all tokens first
+                        
                         if self.current_level < 3:
                             # Advance to next level
                             self.current_level += 1
@@ -2209,9 +2252,15 @@ class MazeRunner:
                             if self.current_level == 2:
                                 self.level_grid_size = 30  # Medium
                                 self.level_announcement_text = "LEVEL 2 - MEDIUM"
+                                self.level_instruction_text = "COLLECT ALL 10 TOKENS"
+                                self.level_instruction_subtext = "before reaching the goal!"
+                                self.level_instruction_active = True
                             elif self.current_level == 3:
                                 self.level_grid_size = 35  # Hard
                                 self.level_announcement_text = "LEVEL 3 - HARD"
+                                self.level_instruction_text = "COLLECT ALL 15 TOKENS"
+                                self.level_instruction_subtext = "Walls shift! Terrain changes! Stay alert!"
+                                self.level_instruction_active = True
                             
                             # Calculate new cell size
                             self.level_cell_size = min(32, 768 // self.level_grid_size)
@@ -2264,15 +2313,17 @@ class MazeRunner:
         if self.mode == GameMode.AI_DUEL and self.countdown_active:
             return
         
+        # next_pos is in (col, row) format from pathfinding
         next_pos = self.current_ai_path[1]
         terrain_cost = self.get_terrain_cost(next_pos)
         self.ai_cost += terrain_cost
         
-        self.ai_pos = list(next_pos)
+        # Convert from (col, row) to [row, col] for ai_pos
+        self.ai_pos = [next_pos[1], next_pos[0]]
         self._record_trail(self.ai_trail, tuple(self.ai_pos))
         self.current_ai_path.pop(0)
         
-        # Check if AI reached goal
+        # Check if AI reached goal (goal is in (row, col) format)
         if tuple(self.ai_pos) == self.goal:
             self.game_over = True
             self.winner = "AI"
@@ -2379,6 +2430,126 @@ class MazeRunner:
                 self.winner = "AI"
                 self.game_over_reason = "Blocked by obstacles - No path to goal"
     
+    def update_hard_mode_terrain(self):
+        """Shift terrain types randomly in Hard mode (Level 3) while keeping path viable"""
+        if self.mode != GameMode.LEVEL or self.current_level != 3:
+            return
+        
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
+        # Pick 3-5 random cells to change terrain (not lava, not start/goal/checkpoints)
+        changes_made = 0
+        max_changes = random.randint(3, 5)
+        attempts = 0
+        
+        while changes_made < max_changes and attempts < 50:
+            row = random.randint(2, grid_rows - 3)
+            col = random.randint(2, grid_cols - 3)
+            pos = (row, col)
+            
+            if pos == self.start or pos == self.goal or pos in self.checkpoints:
+                attempts += 1
+                continue
+            if pos == tuple(self.player_pos):
+                attempts += 1
+                continue
+            if self.grid[row][col] == TerrainType.LAVA:
+                attempts += 1
+                continue
+            
+            # Change to a different passable terrain
+            current = self.grid[row][col]
+            terrain_choices = [TerrainType.GRASS, TerrainType.WATER, TerrainType.MUD]
+            terrain_choices = [t for t in terrain_choices if t != current]
+            if terrain_choices:
+                self.grid[row][col] = random.choice(terrain_choices)
+                changes_made += 1
+            attempts += 1
+    
+    def update_hard_mode_walls(self):
+        """Shift lava walls in Hard mode (Level 3) while ensuring path to goal exists"""
+        if self.mode != GameMode.LEVEL or self.current_level != 3:
+            return
+        
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
+        # Get current path to goal
+        player_xy = (self.player_pos[1], self.player_pos[0])
+        goal_xy = (self.goal[1], self.goal[0])
+        current_path_result = self.a_star(player_xy, goal_xy, "manhattan")
+        
+        if not current_path_result.path:
+            return  # No path exists, don't make it worse
+        
+        current_path_set = set(current_path_result.path)
+        
+        # Try to add 1-2 new lava walls
+        walls_added = 0
+        max_new_walls = random.randint(1, 2)
+        attempts = 0
+        
+        while walls_added < max_new_walls and attempts < 30:
+            row = random.randint(2, grid_rows - 3)
+            col = random.randint(2, grid_cols - 3)
+            pos = (row, col)
+            pos_xy = (col, row)
+            
+            if pos == self.start or pos == self.goal or pos in self.checkpoints:
+                attempts += 1
+                continue
+            if pos == tuple(self.player_pos):
+                attempts += 1
+                continue
+            if self.grid[row][col] == TerrainType.LAVA:
+                attempts += 1
+                continue
+            # Don't block the current path directly
+            if pos_xy in current_path_set:
+                attempts += 1
+                continue
+            
+            # Temporarily add wall and check if path still exists
+            original = self.grid[row][col]
+            self.grid[row][col] = TerrainType.LAVA
+            
+            test_result = self.a_star(player_xy, goal_xy, "manhattan")
+            if test_result.path and len(test_result.path) > 0:
+                # Path still exists, keep the wall
+                walls_added += 1
+            else:
+                # Would block player, revert
+                self.grid[row][col] = original
+            attempts += 1
+        
+        # Also remove 1-2 existing lava walls to open new paths
+        walls_removed = 0
+        max_removals = random.randint(1, 2)
+        attempts = 0
+        
+        while walls_removed < max_removals and attempts < 30:
+            row = random.randint(2, grid_rows - 3)
+            col = random.randint(2, grid_cols - 3)
+            pos = (row, col)
+            
+            if pos == self.start or pos == self.goal:
+                attempts += 1
+                continue
+            if self.grid[row][col] != TerrainType.LAVA:
+                attempts += 1
+                continue
+            
+            # Convert lava to random passable terrain
+            self.grid[row][col] = random.choice([TerrainType.GRASS, TerrainType.WATER, TerrainType.MUD])
+            walls_removed += 1
+            attempts += 1
+        
+        # Recompute path after wall changes
+        if walls_added > 0 or walls_removed > 0:
+            if self.show_ai_path:
+                self.compute_ai_path()
+
     def _find_alternative_path(self, start: Tuple[int, int], goal: Tuple[int, int], 
                                 exclude_cells: Set[Tuple[int, int]], algorithm: Algorithm) -> Optional[List[Tuple[int, int]]]:
         """Find an alternative path that avoids certain cells (to ensure path diversity).
@@ -3000,35 +3171,40 @@ class MazeRunner:
                     text = self.tiny_font.render(f"{h_val:.0f}", True, TEXT_WHITE)
                     self.screen.blit(text, (x + 2, y + 2))
                 
-                # Draw AI path with animation
+                # Draw AI path with animation (circles appear one by one)
                 # pos is (row, col), AI path is in (col, row) format
                 # Convert pos to (col, row) to match AI path format
                 pos_colrow = (pos[1], pos[0])  # Convert from (row, col) to (col, row)
                 if self.show_ai_path and self.ai_path and pos_colrow in self.ai_path:
-                    alpha = 140 + int(80 * self.anim_manager.pulse())
-                    circle_surf = pygame.Surface((cell_size-6, cell_size-6), pygame.SRCALPHA)
-                    center = (circle_surf.get_width()//2, circle_surf.get_height()//2)
-                    radius = circle_surf.get_width()//2
+                    # Get the index of this position in the path
+                    path_idx = self.ai_path.index(pos_colrow)
                     
-                    # Yellow color for path visualization
-                    glow_color = (255, 255, 0, max(0, min(255, alpha - 40)))  # Yellow glow
-                    pygame.draw.circle(circle_surf, glow_color, center, radius, width=4)
-                    
-                    # Inner solid fill (yellow)
-                    fill_color = (255, 255, 0, alpha)  # Yellow fill
-                    pygame.draw.circle(circle_surf, fill_color, center, radius-3)
-                    
-                    # Sparkling overlay for more glow effect
-                    sparkle = pygame.Surface((cell_size-16, cell_size-16), pygame.SRCALPHA)
-                    sparkle_center = (sparkle.get_width()//2, sparkle.get_height()//2)
-                    sparkle_radius = sparkle.get_width()//2
-                    pygame.draw.circle(sparkle, (255, 255, 200, int(alpha*0.8)), sparkle_center, sparkle_radius)
-                    pygame.draw.circle(sparkle, (255, 255, 255, int(alpha*0.4)), sparkle_center, sparkle_radius//2)
-                    
-                    circle_surf.blit(sparkle, ((circle_surf.get_width()-sparkle.get_width())//2,
-                                               (circle_surf.get_height()-sparkle.get_height())//2),
-                                     special_flags=pygame.BLEND_ADD)
-                    self.screen.blit(circle_surf, (x+3, y+3))
+                    # Only draw if this circle should be visible based on animation progress
+                    if path_idx <= self.path_animation_index or self.path_animation_complete:
+                        alpha = 140 + int(80 * self.anim_manager.pulse())
+                        circle_surf = pygame.Surface((cell_size-6, cell_size-6), pygame.SRCALPHA)
+                        center = (circle_surf.get_width()//2, circle_surf.get_height()//2)
+                        radius = circle_surf.get_width()//2
+                        
+                        # Yellow color for path visualization
+                        glow_color = (255, 255, 0, max(0, min(255, alpha - 40)))  # Yellow glow
+                        pygame.draw.circle(circle_surf, glow_color, center, radius, width=4)
+                        
+                        # Inner solid fill (yellow)
+                        fill_color = (255, 255, 0, alpha)  # Yellow fill
+                        pygame.draw.circle(circle_surf, fill_color, center, radius-3)
+                        
+                        # Sparkling overlay for more glow effect
+                        sparkle = pygame.Surface((cell_size-16, cell_size-16), pygame.SRCALPHA)
+                        sparkle_center = (sparkle.get_width()//2, sparkle.get_height()//2)
+                        sparkle_radius = sparkle.get_width()//2
+                        pygame.draw.circle(sparkle, (255, 255, 200, int(alpha*0.8)), sparkle_center, sparkle_radius)
+                        pygame.draw.circle(sparkle, (255, 255, 255, int(alpha*0.4)), sparkle_center, sparkle_radius//2)
+                        
+                        circle_surf.blit(sparkle, ((circle_surf.get_width()-sparkle.get_width())//2,
+                                                   (circle_surf.get_height()-sparkle.get_height())//2),
+                                         special_flags=pygame.BLEND_ADD)
+                        self.screen.blit(circle_surf, (x+3, y+3))
                 
                 # Draw hint (next suggested move) - orange glow
                 if self.hint_active and self.hint_position and pos == self.hint_position:
@@ -3280,19 +3456,18 @@ class MazeRunner:
             # Black pupils (looking in movement direction if available)
             pupil_size = max(2, eye_size // 2)
             pupil_offset_x = 0
-            if hasattr(self, 'ai_path') and len(self.ai_path) > 1:
-                # Determine direction from path
-                next_pos = self.ai_path[1] if len(self.ai_path) > 1 else self.ai_path[0]
-                dx = next_pos[0] - self.ai_pos[0]
-                dy = next_pos[1] - self.ai_pos[1]
-                if dx < 0:  # Moving up
-                    pupil_offset_x = -1
-                elif dx > 0:  # Moving down
-                    pupil_offset_x = 1
-                elif dy < 0:  # Moving left
-                    pupil_offset_x = -1
-                elif dy > 0:  # Moving right
-                    pupil_offset_x = 1
+            if hasattr(self, 'current_ai_path') and len(self.current_ai_path) > 1:
+                # Determine direction from path (path is in (col, row), ai_pos is [row, col])
+                next_pos = self.current_ai_path[1]
+                # Convert next_pos from (col, row) to compare with ai_pos [row, col]
+                next_row, next_col = next_pos[1], next_pos[0]
+                dx = next_col - self.ai_pos[1]  # column difference
+                dy = next_row - self.ai_pos[0]  # row difference
+                if dx < 0:  # Moving left
+                    pupil_offset_x = -2
+                elif dx > 0:  # Moving right
+                    pupil_offset_x = 2
+                # Vertical movement doesn't change horizontal pupil offset
             
             pygame.draw.circle(ghost_surf, (0, 0, 0), (int(left_eye_x + pupil_offset_x), int(eye_y)), pupil_size)
             pygame.draw.circle(ghost_surf, (0, 0, 0), (int(right_eye_x + pupil_offset_x), int(eye_y)), pupil_size)
@@ -3773,9 +3948,15 @@ class MazeRunner:
             pygame.draw.line(underline_surf, (*ACCENT, min(255, alpha + 100)), (i, 0), (i, 3))
         self.screen.blit(underline_surf, (panel_x+35, y_offset+32))
         
+        # Get algorithm computation time
+        algo_speed = 0.0
+        if self.pathfinding_result and hasattr(self.pathfinding_result, 'computation_time'):
+            algo_speed = self.pathfinding_result.computation_time
+        
         stats = [
             f"Cost: {self.player_cost:.1f}",
             f"Pos: ({self.player_pos[0]}, {self.player_pos[1]})",
+            f"Algo Speed: {algo_speed:.2f}ms",
         ]
         # Only show checkpoints if not in explore mode
         if self.mode != GameMode.EXPLORE:
@@ -4148,10 +4329,14 @@ class MazeRunner:
         
         elapsed = current_time - self.level_announcement_start_time
         
-        if elapsed >= self.level_announcement_duration:
+        # Longer duration for levels with instructions (Medium and Hard)
+        duration = 4.0 if self.level_instruction_active else self.level_announcement_duration
+        
+        if elapsed >= duration:
             # Announcement finished, start countdown
             self.level_announcement_active = False
             self.level_announcement_start_time = None
+            self.level_instruction_active = False  # Reset instruction flag
             self.level_countdown_active = True
             self.level_countdown_start_time = None
     
@@ -4191,8 +4376,21 @@ class MazeRunner:
         # Draw level text
         level_font = pygame.font.Font(None, 80)
         level_text = level_font.render(self.level_announcement_text, True, (255, 255, 255))
-        text_rect = level_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2))
+        text_rect = level_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 - 40))
         self.screen.blit(level_text, text_rect)
+        
+        # Draw instruction message for Medium and Hard levels
+        if self.level_instruction_active and self.level_instruction_text:
+            instruction_font = pygame.font.Font(None, 50)
+            instruction_text = instruction_font.render(self.level_instruction_text, True, (255, 220, 100))
+            instr_rect = instruction_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 + 30))
+            self.screen.blit(instruction_text, instr_rect)
+            
+            if self.level_instruction_subtext:
+                subtext_font = pygame.font.Font(None, 36)
+                subtext = subtext_font.render(self.level_instruction_subtext, True, (200, 200, 200))
+                sub_rect = subtext.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 + 75))
+                self.screen.blit(subtext, sub_rect)
     
     def draw_level_countdown(self):
         """Draw countdown overlay for Level Mode"""
@@ -4338,6 +4536,29 @@ class MazeRunner:
             # Update animations (always update for visual effects)
             self.anim_manager.update(dt)
             
+            # Update path animation (for toggle path feature)
+            if self.show_ai_path and self.path_animation_active and not self.path_animation_complete:
+                self.path_animation_timer += dt
+                # Calculate animation speed based on algorithm computation time
+                # The entire path should complete in a time proportional to the algorithm speed
+                if self.pathfinding_result and self.ai_path and len(self.ai_path) > 0:
+                    # Base interval: complete the animation in roughly (computation_time * 10) milliseconds
+                    # but ensure minimum 0.01s and maximum 0.1s per circle
+                    algo_time_ms = self.pathfinding_result.computation_time if self.pathfinding_result.computation_time > 0 else 1.0
+                    # Scale: faster algorithm = faster animation
+                    # Animation completes in algo_time_ms * 5 milliseconds total, spread across all circles
+                    total_animation_time = max(0.5, min(3.0, algo_time_ms * 0.05))  # 0.5s to 3s total
+                    interval = total_animation_time / max(1, len(self.ai_path))
+                    interval = max(0.01, min(0.1, interval))  # Clamp between 10ms and 100ms per circle
+                else:
+                    interval = 0.03  # Default 30ms per circle
+                
+                if self.path_animation_timer >= interval:
+                    self.path_animation_timer = 0.0
+                    self.path_animation_index += 1
+                    if self.ai_path and self.path_animation_index >= len(self.ai_path):
+                        self.path_animation_complete = True
+            
             # Update countdown for AI Duel Mode (only when not paused)
             if self.mode == GameMode.AI_DUEL and not self.paused:
                 self.update_countdown(current_time)
@@ -4346,6 +4567,19 @@ class MazeRunner:
             if self.mode == GameMode.LEVEL and not self.paused:
                 self.update_level_announcement(current_time)
                 self.update_level_countdown(current_time)
+                
+                # Hard mode (Level 3): Dynamic terrain and wall shifting
+                if self.current_level == 3 and not self.level_announcement_active and not self.level_countdown_active and not self.game_over:
+                    self.hard_mode_terrain_timer += 1
+                    self.hard_mode_wall_timer += 1
+                    
+                    if self.hard_mode_terrain_timer >= self.hard_mode_terrain_interval:
+                        self.update_hard_mode_terrain()
+                        self.hard_mode_terrain_timer = 0
+                    
+                    if self.hard_mode_wall_timer >= self.hard_mode_wall_interval:
+                        self.update_hard_mode_walls()
+                        self.hard_mode_wall_timer = 0
             
             # Handle events
             for event in pygame.event.get():
@@ -4429,6 +4663,16 @@ class MazeRunner:
                         if self.show_ai_path:
                             # Compute path immediately when toggled on
                             self.compute_ai_path()
+                            # Start path animation
+                            self.path_animation_active = True
+                            self.path_animation_index = 0
+                            self.path_animation_timer = 0.0
+                            self.path_animation_complete = False
+                        else:
+                            # Reset animation state when toggled off
+                            self.path_animation_active = False
+                            self.path_animation_index = 0
+                            self.path_animation_complete = False
                     elif event.key == pygame.K_d:
                         self.show_debug_view = not self.show_debug_view
                     elif event.key == pygame.K_p:
@@ -4475,6 +4719,8 @@ class MazeRunner:
                             algorithms = [alg for alg in Algorithm if alg != Algorithm.MULTI_GOAL]
                             current_idx = algorithms.index(self.algorithm) if self.algorithm in algorithms else 0
                             self.algorithm = algorithms[(current_idx + 1) % len(algorithms)]
+                            # Reset player cost when algorithm changes
+                            self.player_cost = 0
                             # Always recompute path when algorithm changes, especially in Dynamic mode
                             # This ensures the path adapts to the new algorithm and current maze state
                             if self.show_ai_path or self.mode == GameMode.AI_DUEL or self.mode == GameMode.DYNAMIC:
