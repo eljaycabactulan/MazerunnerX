@@ -11,6 +11,13 @@ from collections import deque
 from enum import Enum
 from typing import List, Tuple, Set, Optional, Dict
 
+# Import mode-specific modules
+import mode_explore
+import mode_dynamic
+import mode_multi_goal
+import mode_ai_duel
+import mode_level
+
 skip_main_menu = False
 
 # Initialize Pygame
@@ -20,15 +27,17 @@ pygame.init()
 # CONSTANTS & CONFIGURATION
 # ============================================================================
 
-WINDOW_WIDTH = 1200
+WINDOW_WIDTH = 1380
 WINDOW_HEIGHT = 800
-GRID_SIZE = 20
-CELL_SIZE = 35
-GRID_TOP_PADDING = 20  # Padding above the game board
-GRID_LEFT_PADDING = 10  # Padding to the left of the game board
-SIDEBAR_SPACING = 30  # Space between grid and sidebar
-SIDEBAR_RIGHT_PADDING = 20  # Padding to the right of the sidebar
-INFO_PANEL_WIDTH = WINDOW_WIDTH - (GRID_SIZE * CELL_SIZE + GRID_LEFT_PADDING + SIDEBAR_SPACING + SIDEBAR_RIGHT_PADDING)  # Dynamic width to fill remaining space
+GRID_ROWS = 24  # Number of rows (24 * 32 = 768px, leaves 32px for padding)
+GRID_COLS = 30  # Number of columns (30 * 32 = 960px = 70% of width)
+CELL_SIZE = 32
+GRID_TOP_PADDING = 8  # Top padding for game board
+GRID_LEFT_PADDING = 10  # Left padding for game board
+SIDEBAR_SPACING = 0  # No spacing needed with new layout
+SIDEBAR_RIGHT_PADDING = 10  # Right padding for side panel
+GAME_BOARD_WIDTH = GRID_COLS * CELL_SIZE + GRID_LEFT_PADDING * 2  # 960px + padding
+INFO_PANEL_WIDTH = WINDOW_WIDTH - GAME_BOARD_WIDTH  # Remaining space for side panel
 
 # Enhanced Color Palette
 DARK_BG = (15, 15, 25)
@@ -167,6 +176,7 @@ class GameMode(Enum):
     DYNAMIC = "dynamic"
     MULTI_GOAL = "multi_goal"
     AI_DUEL = "ai_duel"
+    LEVEL = "level"
 
 class Algorithm(Enum):
     DIJKSTRA = "dijkstra"
@@ -246,9 +256,28 @@ class MazeRunner:
             self.mode = GameMode.MULTI_GOAL
         elif normalized_mode == "ai_duel":
             self.mode = GameMode.AI_DUEL
+        elif normalized_mode == "level":
+            self.mode = GameMode.LEVEL
         else:
             self.mode = GameMode.EXPLORE
         
+        # Level Mode specific variables
+        self.current_level = 1  # 1=Easy, 2=Medium, 3=Hard
+        self.level_completed = False
+        self.level_grid_size = 25  # Start with Easy (25x25)
+        self.level_cell_size = 32  # Will be calculated based on grid size
+        
+        # Level announcement system
+        self.level_announcement_active = False
+        self.level_announcement_start_time = None
+        self.level_announcement_duration = 2.0  # 2 seconds to show level name
+        self.level_announcement_text = ""
+        
+        # Level countdown (after announcement, before gameplay)
+        self.level_countdown_active = False
+        self.level_countdown_start_time = None
+        self.level_countdown_duration = 4.0  # 3, 2, 1, Go
+        self.level_countdown_phase = None
 
         # Initialize fonts
         self._init_fonts()
@@ -265,10 +294,19 @@ class MazeRunner:
         # Return-to-menu control
         self.return_to_menu = False
         
-        # Game state
-        self.grid = [[TerrainType.GRASS for _ in range(GRID_SIZE)] for _ in range(GRID_SIZE)]
+        # Game state - use dynamic grid size for Level Mode
+        if self.mode == GameMode.LEVEL:
+            grid_rows = self.level_grid_size
+            grid_cols = self.level_grid_size
+            # Calculate cell size to fit in viewport (max 768px height)
+            self.level_cell_size = min(32, 768 // self.level_grid_size)
+        else:
+            grid_rows = GRID_ROWS
+            grid_cols = GRID_COLS
+        
+        self.grid = [[TerrainType.GRASS for _ in range(grid_cols)] for _ in range(grid_rows)]
         self.start = (1, 1)
-        self.goal = (GRID_SIZE - 2, GRID_SIZE - 2)
+        self.goal = (grid_rows - 2, grid_cols - 2)
         self.player_pos = list(self.start)
         self.ai_pos = list(self.start)
         self.checkpoints = []
@@ -350,7 +388,7 @@ class MazeRunner:
             self.duel_variant = "normal"
         self.blind_duel = self.mode == GameMode.AI_DUEL and self.duel_variant == "blind"
         self.blind_visibility_radius = 1 if self.blind_duel else 3
-        self.trail_max_length = GRID_SIZE * GRID_SIZE
+        self.trail_max_length = GRID_COLS * GRID_ROWS
         if self.blind_duel:
             self.fog_of_war = True
         
@@ -378,7 +416,7 @@ class MazeRunner:
         
         # Dynamic wall changes (for dynamic mode)
         self.wall_change_timer = 0
-        self.wall_change_interval = 25  # frames - walls change more frequently (every ~0.4 seconds at 60fps) for increased difficulty
+        self.wall_change_interval = 60  # frames - walls change every 1 second at 60fps to challenge and redirect the player
         
         # Initialize maze
         if self.mode == GameMode.DYNAMIC:
@@ -391,6 +429,12 @@ class MazeRunner:
             self.compute_ai_path()
             # Start countdown when AI Duel mode begins
             self.start_countdown()
+        
+        # Start Level Mode with announcement and countdown for Easy round
+        if self.mode == GameMode.LEVEL:
+            self.level_announcement_text = "LEVEL 1 - EASY"
+            self.level_announcement_active = True
+            self.level_announcement_start_time = None
 
     def _window_scale(self):
         disp_w, disp_h = self.display_surface.get_size()
@@ -460,25 +504,29 @@ class MazeRunner:
         self._countdown_font_cache = {}
         try:
             self.title_font = pygame.font.Font(None, 36)
-            self.heading_font = pygame.font.Font(None, 24)
-            self.body_font = pygame.font.Font(None, 18)
+            self.heading_font = pygame.font.Font(None, 20)
+            self.body_font = pygame.font.Font(None, 15)
             self.small_font = pygame.font.Font(None, 14)
             self.tiny_font = pygame.font.Font(None, 12)
         except:
             self.title_font = pygame.font.Font(None, 36)
-            self.heading_font = pygame.font.Font(None, 24)
-            self.body_font = pygame.font.Font(None, 18)
+            self.heading_font = pygame.font.Font(None, 20)
+            self.body_font = pygame.font.Font(None, 15)
             self.small_font = pygame.font.Font(None, 14)
             self.tiny_font = pygame.font.Font(None, 12)
 
-        self.brand_font_large = load_font_candidate("Righteous-Regular.ttf", 60, "righteous")
-        self.brand_font_small = load_font_candidate("Righteous-Regular.ttf", 24, "righteous")
+        self.brand_font_large = load_font_candidate("Righteous-Regular.ttf", 48, "righteous")
+        self.brand_font_small = load_font_candidate("Righteous-Regular.ttf", 18, "righteous")
     
     def init_maze(self):
         """Initialize maze with intelligent terrain distribution"""
+        # Get dynamic grid size
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
         # Step 1: Initialize all cells to WALL (LAVA)
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(grid_rows):
+            for j in range(grid_cols):
                 if (i, j) == self.start or (i, j) == self.goal:
                     continue
                 self.grid[i][j] = self.WALL
@@ -498,12 +546,14 @@ class MazeRunner:
             # Reset visited list for each carving pass to allow new paths
             self.hasVisited = [self.start]
             # Start all paths from the start position
-            if (0 < self.start[0] < GRID_SIZE - 1 and 0 < self.start[1] < GRID_SIZE - 1):
+            if (0 < self.start[0] < GRID_ROWS - 1 and 0 < self.start[1] < GRID_COLS - 1):
                 self.visit_with_section_bias(self.start[0], self.start[1], section)
 
         # Step 3: Assign terrain types to carved cells (cells that are not WALL)
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        for i in range(grid_rows):
+            for j in range(grid_cols):
                 if (i, j) == self.start or (i, j) == self.goal:
                     continue
                 # Only assign terrain to cells that were carved (not WALL)
@@ -526,12 +576,15 @@ class MazeRunner:
             else:
                 num_checkpoints = 2
             
+            grid_rows = len(self.grid)
+            grid_cols = len(self.grid[0])
             for _ in range(num_checkpoints):
                 attempts = 0
                 while attempts < 50:
-                    x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
+                    x = random.randint(3, grid_cols-4)
+                    y = random.randint(3, grid_rows-4)
                     if (x, y) != self.start and (x, y) != self.goal:
-                        if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
+                        if self.grid[y][x] != TerrainType.LAVA and (x, y) not in self.checkpoints:
                             self.checkpoints.append((x, y))
                             break
                     attempts += 1
@@ -541,7 +594,11 @@ class MazeRunner:
         recursively move to neighboring unvisited spaces. This
         function backtracks when the mark has reached a dead end.
         Can traverse already-carved cells to reach new wall areas."""
-        self.grid[x][y] = self.EMPTY  # "Carve out" the space at x, y.
+        # Get dynamic grid size
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
+        self.grid[y][x] = self.EMPTY  # "Carve out" the space at x, y.
 
         while True:
             # Check which neighboring spaces adjacent to
@@ -551,27 +608,27 @@ class MazeRunner:
             wall_neighbors = []  # Prefer wall cells for carving new paths
             
             if y > 1 and (x, y - 2) not in self.hasVisited:
-                if self.grid[x][y - 2] == self.WALL:
+                if self.grid[y - 2][x] == self.WALL:
                     wall_neighbors.append(self.NORTH)
-                elif self.grid[x][y - 2] == self.EMPTY:
+                elif self.grid[y - 2][x] == self.EMPTY:
                     unvisitedNeighbors.append(self.NORTH)
 
-            if y < GRID_SIZE - 2 and (x, y + 2) not in self.hasVisited:
-                if self.grid[x][y + 2] == self.WALL:
+            if y < grid_rows - 2 and (x, y + 2) not in self.hasVisited:
+                if self.grid[y + 2][x] == self.WALL:
                     wall_neighbors.append(self.SOUTH)
-                elif self.grid[x][y + 2] == self.EMPTY:
+                elif self.grid[y + 2][x] == self.EMPTY:
                     unvisitedNeighbors.append(self.SOUTH)
 
             if x > 1 and (x - 2, y) not in self.hasVisited:
-                if self.grid[x - 2][y] == self.WALL:
+                if self.grid[y][x - 2] == self.WALL:
                     wall_neighbors.append(self.WEST)
-                elif self.grid[x - 2][y] == self.EMPTY:
+                elif self.grid[y][x - 2] == self.EMPTY:
                     unvisitedNeighbors.append(self.WEST)
 
-            if x < GRID_SIZE - 2 and (x + 2, y) not in self.hasVisited:
-                if self.grid[x + 2][y] == self.WALL:
+            if x < grid_cols - 2 and (x + 2, y) not in self.hasVisited:
+                if self.grid[y][x + 2] == self.WALL:
                     wall_neighbors.append(self.EAST)
-                elif self.grid[x + 2][y] == self.EMPTY:
+                elif self.grid[y][x + 2] == self.EMPTY:
                     unvisitedNeighbors.append(self.EAST)
             
             # Prefer wall neighbors (to carve new paths), but allow traversing carved cells if no walls available
@@ -593,23 +650,23 @@ class MazeRunner:
                 if nextIntersection == self.NORTH:
                     nextX = x
                     nextY = y - 2
-                    if 0 <= x < GRID_SIZE and 0 <= y - 1 < GRID_SIZE:
-                        self.grid[x][y - 1] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x < grid_cols and 0 <= y - 1 < grid_rows:
+                        self.grid[y - 1][x] = self.EMPTY  # Connecting hallway.
                 elif nextIntersection == self.SOUTH:
                     nextX = x
                     nextY = y + 2
-                    if 0 <= x < GRID_SIZE and 0 <= y + 1 < GRID_SIZE:
-                        self.grid[x][y + 1] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x < grid_cols and 0 <= y + 1 < grid_rows:
+                        self.grid[y + 1][x] = self.EMPTY  # Connecting hallway.
                 elif nextIntersection == self.WEST:
                     nextX = x - 2
                     nextY = y
-                    if 0 <= x - 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
-                        self.grid[x - 1][y] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x - 1 < grid_cols and 0 <= y < grid_rows:
+                        self.grid[y][x - 1] = self.EMPTY  # Connecting hallway.
                 elif nextIntersection == self.EAST:
                     nextX = x + 2
                     nextY = y
-                    if 0 <= x + 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
-                        self.grid[x + 1][y] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x + 1 < grid_cols and 0 <= y < grid_rows:
+                        self.grid[y][x + 1] = self.EMPTY  # Connecting hallway.
 
                 self.hasVisited.append((nextX, nextY))  # Mark as visited.
                 self.visit(nextX, nextY)  # Recursively visit this space.
@@ -618,21 +675,25 @@ class MazeRunner:
         """"Carve out" empty spaces in the maze at x, y and then
         recursively move to neighboring unvisited spaces, with bias toward a target vertical section.
         target_section: 'bottom' (higher y), 'mid' (medium y), or 'top' (lower y)"""
-        self.grid[x][y] = self.EMPTY  # "Carve out" the space at x, y.
+        self.grid[y][x] = self.EMPTY  # "Carve out" the space at x, y.
 
         # Define target y range based on section
+        # Get dynamic grid size
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
         if target_section == "bottom":
-            # Bottom part: prefer higher y values (closer to GRID_SIZE)
-            target_y_min = GRID_SIZE * 2 // 3
-            target_y_max = GRID_SIZE - 2
+            # Bottom part: prefer higher y values (closer to grid_rows)
+            target_y_min = grid_rows * 2 // 3
+            target_y_max = grid_rows - 2
         elif target_section == "mid":
             # Mid part: prefer medium y values
-            target_y_min = GRID_SIZE // 3
-            target_y_max = GRID_SIZE * 2 // 3
+            target_y_min = grid_rows // 3
+            target_y_max = grid_rows * 2 // 3
         else:  # top
             # Top part: prefer lower y values (closer to 0)
             target_y_min = 1
-            target_y_max = GRID_SIZE // 3
+            target_y_max = grid_rows // 3
 
         while True:
             # Check which neighboring spaces adjacent to
@@ -642,27 +703,27 @@ class MazeRunner:
             preferred_neighbors = []  # Neighbors that move toward target section
             
             if y > 1 and (x, y - 2) not in self.hasVisited:
-                if self.grid[x][y - 2] == self.WALL:
+                if self.grid[y - 2][x] == self.WALL:
                     wall_neighbors.append((self.NORTH, y - 2))
-                elif self.grid[x][y - 2] == self.EMPTY:
+                elif self.grid[y - 2][x] == self.EMPTY:
                     unvisitedNeighbors.append((self.NORTH, y - 2))
 
-            if y < GRID_SIZE - 2 and (x, y + 2) not in self.hasVisited:
-                if self.grid[x][y + 2] == self.WALL:
+            if y < grid_rows - 2 and (x, y + 2) not in self.hasVisited:
+                if self.grid[y + 2][x] == self.WALL:
                     wall_neighbors.append((self.SOUTH, y + 2))
-                elif self.grid[x][y + 2] == self.EMPTY:
+                elif self.grid[y + 2][x] == self.EMPTY:
                     unvisitedNeighbors.append((self.SOUTH, y + 2))
 
             if x > 1 and (x - 2, y) not in self.hasVisited:
-                if self.grid[x - 2][y] == self.WALL:
+                if self.grid[y][x - 2] == self.WALL:
                     wall_neighbors.append((self.WEST, y))
-                elif self.grid[x - 2][y] == self.EMPTY:
+                elif self.grid[y][x - 2] == self.EMPTY:
                     unvisitedNeighbors.append((self.WEST, y))
 
-            if x < GRID_SIZE - 2 and (x + 2, y) not in self.hasVisited:
-                if self.grid[x + 2][y] == self.WALL:
+            if x < grid_cols - 2 and (x + 2, y) not in self.hasVisited:
+                if self.grid[y][x + 2] == self.WALL:
                     wall_neighbors.append((self.EAST, y))
-                elif self.grid[x + 2][y] == self.EMPTY:
+                elif self.grid[y][x + 2] == self.EMPTY:
                     unvisitedNeighbors.append((self.EAST, y))
             
             # Prefer wall neighbors (to carve new paths), but allow traversing carved cells if no walls available
@@ -696,33 +757,37 @@ class MazeRunner:
                 if nextIntersection == self.NORTH:
                     nextX = x
                     nextY = y - 2
-                    if 0 <= x < GRID_SIZE and 0 <= y - 1 < GRID_SIZE:
-                        self.grid[x][y - 1] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x < grid_cols and 0 <= y - 1 < grid_rows:
+                        self.grid[y - 1][x] = self.EMPTY  # Connecting hallway.
                 elif nextIntersection == self.SOUTH:
                     nextX = x
                     nextY = y + 2
-                    if 0 <= x < GRID_SIZE and 0 <= y + 1 < GRID_SIZE:
-                        self.grid[x][y + 1] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x < grid_cols and 0 <= y + 1 < grid_rows:
+                        self.grid[y + 1][x] = self.EMPTY  # Connecting hallway.
                 elif nextIntersection == self.WEST:
                     nextX = x - 2
                     nextY = y
-                    if 0 <= x - 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
-                        self.grid[x - 1][y] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x - 1 < grid_cols and 0 <= y < grid_rows:
+                        self.grid[y][x - 1] = self.EMPTY  # Connecting hallway.
                 elif nextIntersection == self.EAST:
                     nextX = x + 2
                     nextY = y
-                    if 0 <= x + 1 < GRID_SIZE and 0 <= y < GRID_SIZE:
-                        self.grid[x + 1][y] = self.EMPTY  # Connecting hallway.
+                    if 0 <= x + 1 < grid_cols and 0 <= y < grid_rows:
+                        self.grid[y][x + 1] = self.EMPTY  # Connecting hallway.
 
                 self.hasVisited.append((nextX, nextY))  # Mark as visited.
                 self.visit_with_section_bias(nextX, nextY, target_section)  # Recursively visit this space.
 
     def _add_dead_end_paths(self):
         """Add dummy paths that lead to dead ends for explore mode"""
+        # Get dynamic grid size
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
         # Find all passable cells (cells that are not walls)
         passable_cells = []
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(grid_rows):
+            for j in range(grid_cols):
                 if (i, j) != self.start and (i, j) != self.goal:
                     if self.grid[i][j] != self.WALL:
                         passable_cells.append((i, j))
@@ -762,7 +827,7 @@ class MazeRunner:
                 # Check if all cells in the path are walls (so we can carve them)
                 for step in range(1, path_length + 1):
                     nx, ny = x + dx * step, y + dy * step
-                    if not (0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE):
+                    if not (0 <= nx < GRID_COLS and 0 <= ny < GRID_ROWS):
                         can_create = False
                         break
                     if (nx, ny) == self.start or (nx, ny) == self.goal:
@@ -771,12 +836,12 @@ class MazeRunner:
                     # For the first cell, it should be adjacent to a passable cell
                     if step == 1:
                         # Check if this cell is a wall (we'll carve it)
-                        if self.grid[nx][ny] != self.WALL:
+                        if self.grid[ny][nx] != self.WALL:
                             can_create = False
                             break
                     else:
                         # Subsequent cells should be walls
-                        if self.grid[nx][ny] != self.WALL:
+                        if self.grid[ny][nx] != self.WALL:
                             can_create = False
                             break
                     path_cells.append((nx, ny))
@@ -796,8 +861,8 @@ class MazeRunner:
         """Add walls to narrow paths in explore mode by blocking some cells"""
         # Find all passable cells
         passable_cells = []
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(GRID_ROWS):
+            for j in range(GRID_COLS):
                 if (i, j) != self.start and (i, j) != self.goal:
                     if self.grid[i][j] != self.WALL:
                         passable_cells.append((i, j))
@@ -870,7 +935,7 @@ class MazeRunner:
 
         # Track all created paths to ensure they're far from each other
         created_paths = [set(current_path)]  # Start with the main path
-        min_path_separation = max(4, GRID_SIZE // 8)  # Minimum distance between paths (cells)
+        min_path_separation = max(4, GRID_ROWS // 8)  # Minimum distance between paths (cells)
 
         # Create 4-6 alternative paths (increased from 2-4)
         num_alternative_paths = random.randint(4, 6)
@@ -997,7 +1062,7 @@ class MazeRunner:
                     next_pos = (current_pos[0] + move[0], current_pos[1] + move[1])
 
                     # Check bounds
-                    if (0 <= next_pos[0] < GRID_SIZE and 0 <= next_pos[1] < GRID_SIZE and
+                    if (0 <= next_pos[0] < GRID_ROWS and 0 <= next_pos[1] < GRID_ROWS and
                         next_pos != self.start and next_pos != self.goal and
                         next_pos not in alternative_path):  # Avoid loops
                         alternative_path.append(next_pos)
@@ -1055,9 +1120,9 @@ class MazeRunner:
 
                 # Save original terrain and carve the path itself
                 for pos in cells_to_carve:
-                    if 0 <= pos[0] < GRID_SIZE and 0 <= pos[1] < GRID_SIZE:
-                        original_terrain[pos] = self.grid[pos[0]][pos[1]]
-                        self.grid[pos[0]][pos[1]] = self.EMPTY
+                    if 0 <= pos[0] < GRID_COLS and 0 <= pos[1] < GRID_ROWS:
+                        original_terrain[pos] = self.grid[pos[1]][pos[0]]
+                        self.grid[pos[1]][pos[0]] = self.EMPTY
                 
                 # Also carve out walls adjacent to the path to create wider corridors (walls give way)
                 adjacent_cells_to_carve = set()
@@ -1066,7 +1131,7 @@ class MazeRunner:
                     # Check all 4 adjacent cells
                     for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
                         adj_x, adj_y = x + dx, y + dy
-                        if (0 <= adj_x < GRID_SIZE and 0 <= adj_y < GRID_SIZE and
+                        if (0 <= adj_x < GRID_COLS and 0 <= adj_y < GRID_ROWS and
                             (adj_x, adj_y) != self.start and (adj_x, adj_y) != self.goal and
                             (adj_x, adj_y) not in alternative_path):
                             # Only carve if it's a wall (LAVA) - make walls give way
@@ -1097,11 +1162,11 @@ class MazeRunner:
                     else:
                         # Path blocked, revert
                         for pos, terrain in original_terrain.items():
-                            self.grid[pos[0]][pos[1]] = terrain
+                            self.grid[pos[1]][pos[0]] = terrain
                 except:
                     # Pathfinding failed, revert
                     for pos, terrain in original_terrain.items():
-                        self.grid[pos[0]][pos[1]] = terrain
+                        self.grid[pos[1]][pos[0]] = terrain
 
         # Strategy 2: Create direct paths from start or to goal
         # Try to create 1-2 additional paths that branch early from start or connect late to goal
@@ -1137,7 +1202,7 @@ class MazeRunner:
                     # Try to create a path that goes around the branch point
                     for dx, dy in directions[:4]:  # Try first 4 directions
                         next_pos = (current_pos[0] + dx, current_pos[1] + dy)
-                        if (0 <= next_pos[0] < GRID_SIZE and 0 <= next_pos[1] < GRID_SIZE and
+                        if (0 <= next_pos[0] < GRID_ROWS and 0 <= next_pos[1] < GRID_ROWS and
                             next_pos != self.start and next_pos != self.goal):
                             # Check if we can create a path from here to branch_point
                             try:
@@ -1188,9 +1253,9 @@ class MazeRunner:
 
                     # Save original terrain and carve the path itself
                     for pos in cells_to_carve:
-                        if 0 <= pos[0] < GRID_SIZE and 0 <= pos[1] < GRID_SIZE:
-                            original_terrain[pos] = self.grid[pos[0]][pos[1]]
-                            self.grid[pos[0]][pos[1]] = self.EMPTY
+                        if 0 <= pos[0] < GRID_COLS and 0 <= pos[1] < GRID_ROWS:
+                            original_terrain[pos] = self.grid[pos[1]][pos[0]]
+                            self.grid[pos[1]][pos[0]] = self.EMPTY
                     
                     # Also carve out walls adjacent to the path to create wider corridors
                     adjacent_cells_to_carve = set()
@@ -1199,7 +1264,7 @@ class MazeRunner:
                         # Check all 4 adjacent cells
                         for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
                             adj_x, adj_y = x + dx, y + dy
-                            if (0 <= adj_x < GRID_SIZE and 0 <= adj_y < GRID_SIZE and
+                            if (0 <= adj_x < GRID_COLS and 0 <= adj_y < GRID_ROWS and
                                 (adj_x, adj_y) != self.start and (adj_x, adj_y) != self.goal and
                                 (adj_x, adj_y) not in alternative_path):
                                 # Only carve if it's a wall (LAVA) - make walls give way
@@ -1226,12 +1291,12 @@ class MazeRunner:
                         else:
                             # Revert
                             for pos, terrain in original_terrain.items():
-                                self.grid[pos[0]][pos[1]] = terrain
+                                self.grid[pos[1]][pos[0]] = terrain
                             path_created = False
                     except:
                         # Revert
                         for pos, terrain in original_terrain.items():
-                            self.grid[pos[0]][pos[1]] = terrain
+                            self.grid[pos[1]][pos[0]] = terrain
                         path_created = False
         
         # Post-processing: Ensure walls give way at path connections and intersections
@@ -1267,7 +1332,7 @@ class MazeRunner:
                 if is_connection_point:
                     for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)]:
                         adj_x, adj_y = x + dx, y + dy
-                        if (0 <= adj_x < GRID_SIZE and 0 <= adj_y < GRID_SIZE and
+                        if (0 <= adj_x < GRID_COLS and 0 <= adj_y < GRID_ROWS and
                             (adj_x, adj_y) != self.start and (adj_x, adj_y) != self.goal and
                             (adj_x, adj_y) not in all_path_cells):
                             # Clear walls at connection points (80% chance)
@@ -1282,11 +1347,11 @@ class MazeRunner:
         max_gaps_per_wall = 2  # Maximum number of gaps to create in a single wall segment
         
         # Break up horizontal wall segments
-        for i in range(GRID_SIZE):
+        for i in range(GRID_ROWS):
             wall_start = None
             wall_length = 0
             
-            for j in range(GRID_SIZE):
+            for j in range(GRID_COLS):
                 pos = (i, j)
                 if pos == self.start or pos == self.goal or pos in self.checkpoints:
                     # Reset wall tracking at special cells
@@ -1298,7 +1363,7 @@ class MazeRunner:
                             if random.random() < gap_probability:
                                 gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
                                 gap_pos = wall_start + gap_offset
-                                if 0 <= gap_pos < GRID_SIZE:
+                                if 0 <= gap_pos < GRID_ROWS:
                                     gap_cell = (i, gap_pos)
                                     if gap_cell != self.start and gap_cell != self.goal:
                                         gap_positions.append(gap_pos)
@@ -1325,7 +1390,7 @@ class MazeRunner:
                                 # Distribute gaps evenly across the wall segment
                                 gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
                                 gap_pos = wall_start + gap_offset
-                                if 0 <= gap_pos < GRID_SIZE:
+                                if 0 <= gap_pos < GRID_ROWS:
                                     gap_cell = (i, gap_pos)
                                     if gap_cell != self.start and gap_cell != self.goal:
                                         gap_positions.append(gap_pos)
@@ -1344,7 +1409,7 @@ class MazeRunner:
                     if random.random() < gap_probability:
                         gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
                         gap_pos = wall_start + gap_offset
-                        if 0 <= gap_pos < GRID_SIZE:
+                        if 0 <= gap_pos < GRID_ROWS:
                             gap_cell = (i, gap_pos)
                             if gap_cell != self.start and gap_cell != self.goal:
                                 gap_positions.append(gap_pos)
@@ -1352,11 +1417,11 @@ class MazeRunner:
                     self.grid[i][gap_pos] = self.EMPTY
         
         # Break up vertical wall segments
-        for j in range(GRID_SIZE):
+        for j in range(GRID_COLS):
             wall_start = None
             wall_length = 0
             
-            for i in range(GRID_SIZE):
+            for i in range(GRID_ROWS):
                 pos = (i, j)
                 if pos == self.start or pos == self.goal or pos in self.checkpoints:
                     # Reset wall tracking at special cells
@@ -1368,7 +1433,7 @@ class MazeRunner:
                             if random.random() < gap_probability:
                                 gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
                                 gap_pos = wall_start + gap_offset
-                                if 0 <= gap_pos < GRID_SIZE:
+                                if 0 <= gap_pos < GRID_ROWS:
                                     gap_cell = (gap_pos, j)
                                     if gap_cell != self.start and gap_cell != self.goal:
                                         gap_positions.append(gap_pos)
@@ -1395,7 +1460,7 @@ class MazeRunner:
                                 # Distribute gaps evenly across the wall segment
                                 gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
                                 gap_pos = wall_start + gap_offset
-                                if 0 <= gap_pos < GRID_SIZE:
+                                if 0 <= gap_pos < GRID_ROWS:
                                     gap_cell = (gap_pos, j)
                                     if gap_cell != self.start and gap_cell != self.goal:
                                         gap_positions.append(gap_pos)
@@ -1414,7 +1479,7 @@ class MazeRunner:
                     if random.random() < gap_probability:
                         gap_offset = (wall_length // (num_gaps + 1)) * (gap_num + 1)
                         gap_pos = wall_start + gap_offset
-                        if 0 <= gap_pos < GRID_SIZE:
+                        if 0 <= gap_pos < GRID_ROWS:
                             gap_cell = (gap_pos, j)
                             if gap_cell != self.start and gap_cell != self.goal:
                                 gap_positions.append(gap_pos)
@@ -1479,7 +1544,7 @@ class MazeRunner:
             move = random.choice(possible_moves)
             next_pos = (current_pos[0] + move[0], current_pos[1] + move[1])
             
-            if (0 <= next_pos[0] < GRID_SIZE and 0 <= next_pos[1] < GRID_SIZE and
+            if (0 <= next_pos[0] < GRID_ROWS and 0 <= next_pos[1] < GRID_ROWS and
                 next_pos != self.start and next_pos != self.goal and
                 next_pos not in path):
                 path.append(next_pos)
@@ -1515,8 +1580,8 @@ class MazeRunner:
         """Initialize maze for dynamic mode with guaranteed path and initial walls.
         Creates a winding maze path instead of a direct obvious path."""
         # Step 1: Initialize all cells to WALL (LAVA) - start with walls everywhere
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(GRID_ROWS):
+            for j in range(GRID_COLS):
                 if (i, j) == self.start or (i, j) == self.goal:
                     continue
                 self.grid[i][j] = self.WALL
@@ -1527,7 +1592,10 @@ class MazeRunner:
         self.visit(1, 1)
 
         # Step 3: Verify a path exists from start to goal
-        result = self.a_star(tuple(self.start), self.goal, "manhattan")
+        # Convert positions to (col, row) format for A*
+        start_pos = (self.start[1], self.start[0])
+        goal_pos = (self.goal[1], self.goal[0])
+        result = self.a_star(start_pos, goal_pos, "manhattan")
         if not result.path or len(result.path) == 0:
             # If no path exists after maze generation, create a minimal winding path
             # Use a more indirect approach - create path in segments with turns
@@ -1535,18 +1603,18 @@ class MazeRunner:
 
         # Step 4: Add more walls to reach target wall density (50% of cells)
         # Get the current path to avoid blocking it
-        path_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+        path_result = self.a_star(start_pos, goal_pos, "manhattan")
         current_path = set(path_result.path) if path_result.path else set()
 
         # Count current walls
         current_wall_count = 0
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(GRID_ROWS):
+            for j in range(GRID_COLS):
                 if self.grid[i][j] == TerrainType.LAVA:
                     current_wall_count += 1
 
         # Target: 50% of cells as walls
-        target_walls = (GRID_SIZE * GRID_SIZE) // 2
+        target_walls = (GRID_ROWS * GRID_COLS) // 2
         walls_needed = max(0, target_walls - current_wall_count)
 
         # Add walls to random cells not on the path
@@ -1556,26 +1624,26 @@ class MazeRunner:
 
         while wall_count < walls_needed and attempts < max_attempts:
             attempts += 1
-            x = random.randint(0, GRID_SIZE - 1)
-            y = random.randint(0, GRID_SIZE - 1)
+            x = random.randint(0, GRID_COLS - 1)  # x is column
+            y = random.randint(0, GRID_ROWS - 1)  # y is row
             pos = (x, y)
 
             if (pos not in current_path and
                 pos != self.start and pos != self.goal and
-                self.grid[x][y] != TerrainType.LAVA):
+                self.grid[y][x] != TerrainType.LAVA):
                 # Temporarily add wall and verify path still exists
-                original = self.grid[x][y]
-                self.grid[x][y] = TerrainType.LAVA
+                original = self.grid[y][x]
+                self.grid[y][x] = TerrainType.LAVA
 
                 # Verify path still exists
-                test_result = self.a_star(tuple(self.start), self.goal, "manhattan")
+                test_result = self.a_star(start_pos, goal_pos, "manhattan")
                 if test_result.path and len(test_result.path) > 0:
                     # Path exists, keep the wall
                     wall_count += 1
                     current_path = set(test_result.path)  # Update path
                 else:
                     # Would block path, revert
-                    self.grid[x][y] = original
+                    self.grid[y][x] = original
 
         # Add checkpoints in strategic locations (not in explore mode or dynamic mode)
         self.checkpoints = []
@@ -1588,12 +1656,12 @@ class MazeRunner:
             for _ in range(num_checkpoints):
                 attempts = 0
                 while attempts < 50:
-                    x, y = random.randint(3, GRID_SIZE-4), random.randint(3, GRID_SIZE-4)
+                    x, y = random.randint(3, GRID_ROWS-4), random.randint(3, GRID_ROWS-4)
                     if (x, y) != self.start and (x, y) != self.goal:
                         # Verify checkpoint is reachable
                         checkpoint_result = self.a_star(tuple(self.start), (x, y), "manhattan")
                         if checkpoint_result.path and len(checkpoint_result.path) > 0:
-                            if self.grid[x][y] != TerrainType.LAVA and (x, y) not in self.checkpoints:
+                            if self.grid[y][x] != TerrainType.LAVA and (x, y) not in self.checkpoints:
                                 self.checkpoints.append((x, y))
                                 break
                     attempts += 1
@@ -1619,10 +1687,10 @@ class MazeRunner:
         mid_y2 = (start_y + goal_y) // 2 + random.randint(-3, 3)
 
         # Clamp waypoints to grid bounds
-        mid_x1 = max(1, min(GRID_SIZE - 2, mid_x1))
-        mid_y1 = max(1, min(GRID_SIZE - 2, mid_y1))
-        mid_x2 = max(1, min(GRID_SIZE - 2, mid_x2))
-        mid_y2 = max(1, min(GRID_SIZE - 2, mid_y2))
+        mid_x1 = max(1, min(GRID_ROWS - 2, mid_x1))
+        mid_y1 = max(1, min(GRID_ROWS - 2, mid_y1))
+        mid_x2 = max(1, min(GRID_ROWS - 2, mid_x2))
+        mid_y2 = max(1, min(GRID_ROWS - 2, mid_y2))
 
         waypoints = [(mid_x1, mid_y1), (mid_x2, mid_y2)]
 
@@ -1638,14 +1706,14 @@ class MazeRunner:
             # Horizontal segment
             start_x_seg, end_x_seg = min(x1, x2), max(x1, x2)
             for x in range(start_x_seg, end_x_seg + 1):
-                if 0 <= x < GRID_SIZE and 0 <= y1 < GRID_SIZE:
+                if 0 <= x < GRID_COLS and 0 <= y1 < GRID_ROWS:
                     if (x, y1) != self.start and (x, y1) != self.goal:
                         self.grid[x][y1] = TerrainType.GRASS
 
             # Vertical segment
             start_y_seg, end_y_seg = min(y1, y2), max(y1, y2)
             for y in range(start_y_seg, end_y_seg + 1):
-                if 0 <= x2 < GRID_SIZE and 0 <= y < GRID_SIZE:
+                if 0 <= x2 < GRID_ROWS and 0 <= y < GRID_ROWS:
                     if (x2, y) != self.start and (x2, y) != self.goal:
                         self.grid[x2][y] = TerrainType.GRASS
 
@@ -1655,14 +1723,16 @@ class MazeRunner:
         neighbors = []
         for dx, dy in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
             nx, ny = x + dx, y + dy
-            if 0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE:
-                if self.grid[nx][ny] != TerrainType.LAVA:
+            if 0 <= nx < GRID_COLS and 0 <= ny < GRID_ROWS:
+                if self.grid[ny][nx] != TerrainType.LAVA:
                     neighbors.append((nx, ny))
         return neighbors
     
     def get_terrain_cost(self, pos: Tuple[int, int]) -> float:
         """Get terrain cost at position, accounting for rewards"""
-        base_cost = self.grid[pos[0]][pos[1]].value
+        # pos is (x, y) = (col, row)
+        x, y = pos
+        base_cost = self.grid[y][x].value
         if pos in self.active_rewards:
             reduction = self.active_rewards[pos][1]
             return max(1, base_cost - reduction)
@@ -1938,23 +2008,29 @@ class MazeRunner:
         # In non-AI Duel modes, compute path from player's current position
         # In AI Duel mode, compute from AI's position
         if self.mode == GameMode.AI_DUEL:
-            start_pos = tuple(self.ai_pos)
+            # Convert from [row, col] to (col, row) for pathfinding
+            start_pos = (self.ai_pos[1], self.ai_pos[0])
         else:
-            start_pos = tuple(self.player_pos)
+            # Convert from [row, col] to (col, row) for pathfinding
+            start_pos = (self.player_pos[1], self.player_pos[0])
+        
+        # Convert goal from (row, col) to (col, row) for pathfinding
+        goal_pos = (self.goal[1], self.goal[0])
         
         if self.algorithm == Algorithm.DIJKSTRA:
-            result = self.dijkstra(start_pos, self.goal)
+            result = self.dijkstra(start_pos, goal_pos)
         elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-            result = self.a_star(start_pos, self.goal, "manhattan")
+            result = self.a_star(start_pos, goal_pos, "manhattan")
         elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-            result = self.a_star(start_pos, self.goal, "euclidean")
+            result = self.a_star(start_pos, goal_pos, "euclidean")
         elif self.algorithm == Algorithm.BIDIRECTIONAL:
-            result = self.bidirectional_a_star(start_pos, self.goal)
+            result = self.bidirectional_a_star(start_pos, goal_pos)
         elif self.algorithm == Algorithm.MULTI_GOAL:
-            goals_list = list(self.checkpoints) + [self.goal]
+            # Convert checkpoints and goal from (row, col) to (col, row)
+            goals_list = [(g[1], g[0]) for g in self.checkpoints] + [goal_pos]
             result = self.multi_goal_search(start_pos, goals_list)
         else:
-            result = self.a_star(start_pos, self.goal, "manhattan")
+            result = self.a_star(start_pos, goal_pos, "manhattan")
         
         self.pathfinding_result = result
         # Only update path if we got a valid result
@@ -2016,7 +2092,11 @@ class MazeRunner:
             return False
         
         # Check if path to goal exists
-        result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+        # Convert player_pos from [row, col] to (col, row) for A*
+        player_xy = (self.player_pos[1], self.player_pos[0])
+        # Convert goal from (row, col) to (col, row) for A*
+        goal_xy = (self.goal[1], self.goal[0])
+        result = self.a_star(player_xy, goal_xy, "manhattan")
         return len(result.path) == 0
     
     def start_countdown(self):
@@ -2029,7 +2109,7 @@ class MazeRunner:
         """Track movement history for glowing trail rendering."""
         if not trail_list or trail_list[-1] != pos:
             trail_list.append(pos)
-        max_length = getattr(self, "trail_max_length", GRID_SIZE * GRID_SIZE)
+        max_length = getattr(self, "trail_max_length", GRID_ROWS * GRID_COLS)
         if len(trail_list) > max_length:
             trail_list.pop(0)
 
@@ -2062,13 +2142,18 @@ class MazeRunner:
         if self.mode == GameMode.AI_DUEL and self.countdown_active:
             return
         
-        new_x = self.player_pos[0] + dx
-        new_y = self.player_pos[1] + dy
+        new_row = self.player_pos[0] + dx
+        new_col = self.player_pos[1] + dy
         
-        if 0 <= new_x < GRID_SIZE and 0 <= new_y < GRID_SIZE:
-            if self.grid[new_x][new_y] != TerrainType.LAVA:
+        # Use dynamic grid size for bounds checking
+        grid_rows = len(self.grid)
+        grid_cols = len(self.grid[0])
+        
+        if 0 <= new_row < grid_rows and 0 <= new_col < grid_cols:
+            if self.grid[new_row][new_col] != TerrainType.LAVA:
                 # Calculate movement cost
-                terrain_cost = self.get_terrain_cost((new_x, new_y))
+                # get_terrain_cost expects (col, row) format
+                terrain_cost = self.get_terrain_cost((new_col, new_row))
                 self.player_cost += terrain_cost
                 
                 # Energy system (explore and multigoal modes)
@@ -2083,7 +2168,7 @@ class MazeRunner:
                         self.winner = "AI"
                         self.game_over_reason = "Out of energy"
                 
-                self.player_pos = [new_x, new_y]
+                self.player_pos = [new_row, new_col]
                 self.player_path.append(tuple(self.player_pos))
                 self._record_trail(self.player_trail, tuple(self.player_pos))
                 # Clear hint when player moves
@@ -2091,6 +2176,10 @@ class MazeRunner:
                 self.last_player_positions.append(tuple(self.player_pos))
                 # Update player direction for Pacman facing
                 self.player_direction = (dx, dy)
+                
+                # Recompute path if toggle path is active (for non-AI Duel modes)
+                if self.show_ai_path and self.mode != GameMode.AI_DUEL:
+                    self.compute_ai_path()
                 
                 # Check for checkpoint (not in explore mode)
                 if self.mode != GameMode.EXPLORE and tuple(self.player_pos) in self.checkpoints:
@@ -2106,6 +2195,53 @@ class MazeRunner:
                     if self.mode == GameMode.MULTI_GOAL:
                         if len(self.visited_checkpoints) < len(self.checkpoints):
                             return  # Must visit all checkpoints first
+                    
+                    # Level Mode progression
+                    if self.mode == GameMode.LEVEL:
+                        if self.current_level < 3:
+                            # Advance to next level
+                            self.current_level += 1
+                            
+                            # Update grid size for new level
+                            if self.current_level == 2:
+                                self.level_grid_size = 30  # Medium
+                                self.level_announcement_text = "LEVEL 2 - MEDIUM"
+                            elif self.current_level == 3:
+                                self.level_grid_size = 35  # Hard
+                                self.level_announcement_text = "LEVEL 3 - HARD"
+                            
+                            # Calculate new cell size
+                            self.level_cell_size = min(32, 768 // self.level_grid_size)
+                            
+                            # Recreate grid with new size
+                            grid_rows = self.level_grid_size
+                            grid_cols = self.level_grid_size
+                            self.grid = [[TerrainType.GRASS for _ in range(grid_cols)] for _ in range(grid_rows)]
+                            self.start = (1, 1)
+                            self.goal = (grid_rows - 2, grid_cols - 2)
+                            
+                            # Reset game state for next level
+                            self.player_pos = list(self.start)
+                            self.ai_pos = list(self.start)
+                            self.player_path = []
+                            self.player_cost = 0
+                            self.visited_checkpoints = set()
+                            if self.energy_system:
+                                self.player_energy = self.max_energy
+                            
+                            # Regenerate maze with new size
+                            self.init_maze()
+                            
+                            # Start level announcement
+                            self.level_announcement_active = True
+                            self.level_announcement_start_time = None
+                            return
+                        else:
+                            # Completed all levels
+                            self.game_over = True
+                            self.winner = "Player"
+                            self.game_over_reason = "All levels completed!"
+                            return
                     
                     self.game_over = True
                     self.winner = "Player"
@@ -2144,7 +2280,7 @@ class MazeRunner:
             # Check if current path is still valid (next position is not blocked)
             if len(self.current_ai_path) > 1:
                 next_pos = self.current_ai_path[1]
-                if self.grid[next_pos[0]][next_pos[1]] == TerrainType.LAVA:
+                if self.grid[next_pos[1]][next_pos[0]] == TerrainType.LAVA:
                     # Path blocked, recalculate
                     self.compute_ai_path()
             elif len(self.current_ai_path) <= 1:
@@ -2154,7 +2290,11 @@ class MazeRunner:
     def add_dynamic_obstacle(self):
         """Add obstacles strategically along player's path to make it extremely difficult"""
         # Calculate player's current optimal path to goal
-        player_path_result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+        # Convert player_pos from [row, col] to (col, row) for A*
+        player_xy = (self.player_pos[1], self.player_pos[0])
+        # Convert goal from (row, col) to (col, row) for A*
+        goal_xy = (self.goal[1], self.goal[0])
+        player_path_result = self.a_star(player_xy, goal_xy, "manhattan")
         
         if not player_path_result.path or len(player_path_result.path) <= 2:
             # Player is at goal or very close, or no path exists
@@ -2175,7 +2315,7 @@ class MazeRunner:
             if idx < len(player_path):
                 pos = player_path[idx]
                 # Only consider positions that aren't already obstacles
-                if (self.grid[pos[0]][pos[1]] != TerrainType.LAVA and 
+                if (self.grid[pos[1]][pos[0]] != TerrainType.LAVA and 
                     pos != self.start and pos != self.goal and 
                     pos not in self.checkpoints and
                     pos not in self.obstacle_history[-3:]):
@@ -2190,13 +2330,16 @@ class MazeRunner:
             
             # Verify this won't completely block all paths (leave some hope)
             # Temporarily place obstacle to test
-            original_terrain = self.grid[x][y]
-            self.grid[x][y] = TerrainType.LAVA
+            original_terrain = self.grid[y][x]
+            self.grid[y][x] = TerrainType.LAVA
             
             # Check if alternative path still exists
             can_reach = False
             try:
-                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                # Convert positions for A* (expects x, y format)
+                player_xy = (self.player_pos[1], self.player_pos[0])
+                goal_xy = (self.goal[1], self.goal[0])
+                result = self.a_star(player_xy, goal_xy, "manhattan")
                 if result.path and len(result.path) > 0:
                     # Allow if alternative path exists (even if longer)
                     # Make it extremely difficult by allowing up to 3x longer path (stricter)
@@ -2211,7 +2354,7 @@ class MazeRunner:
                 can_reach = True
             elif not can_reach:
                 # Restore if we already placed obstacles and this would block completely
-                self.grid[x][y] = original_terrain
+                self.grid[y][x] = original_terrain
                 continue
             
             # Obstacle is already placed from the test above, just record it
@@ -2241,8 +2384,8 @@ class MazeRunner:
         original_terrain = {}
         for pos in exclude_cells:
             if pos != start and pos != goal:
-                original_terrain[pos] = self.grid[pos[0]][pos[1]]
-                self.grid[pos[0]][pos[1]] = TerrainType.LAVA
+                original_terrain[pos] = self.grid[pos[1]][pos[0]]
+                self.grid[pos[1]][pos[0]] = TerrainType.LAVA
         
         # Try to find a path avoiding the excluded cells
         try:
@@ -2263,7 +2406,7 @@ class MazeRunner:
         
         # Restore original terrain
         for pos, terrain in original_terrain.items():
-            self.grid[pos[0]][pos[1]] = terrain
+            self.grid[pos[1]][pos[0]] = terrain
         
         return alternative_path
     
@@ -2340,19 +2483,22 @@ class MazeRunner:
         if self.game_over:
             return
         
-        player_pos = tuple(self.player_pos)
+        # Convert player_pos from [row, col] to (col, row) for pathfinding
+        player_pos = (self.player_pos[1], self.player_pos[0])
+        # Convert goal from (row, col) to (col, row) for pathfinding
+        goal_pos = (self.goal[1], self.goal[0])
         
         # Get current optimal path using the selected algorithm
         if self.algorithm == Algorithm.DIJKSTRA:
-            primary_path_result = self.dijkstra(player_pos, self.goal)
+            primary_path_result = self.dijkstra(player_pos, goal_pos)
         elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-            primary_path_result = self.a_star(player_pos, self.goal, "manhattan")
+            primary_path_result = self.a_star(player_pos, goal_pos, "manhattan")
         elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-            primary_path_result = self.a_star(player_pos, self.goal, "euclidean")
+            primary_path_result = self.a_star(player_pos, goal_pos, "euclidean")
         elif self.algorithm == Algorithm.BIDIRECTIONAL:
-            primary_path_result = self.bidirectional_a_star(player_pos, self.goal)
+            primary_path_result = self.bidirectional_a_star(player_pos, goal_pos)
         else:
-            primary_path_result = self.a_star(player_pos, self.goal, "manhattan")
+            primary_path_result = self.a_star(player_pos, goal_pos, "manhattan")
         
         if not primary_path_result.path or len(primary_path_result.path) == 0:
             return  # No path exists, don't make changes
@@ -2361,8 +2507,8 @@ class MazeRunner:
         primary_path_length = len(primary_path_result.path)
         
         # Strategy: Make it harder by redirecting to longer paths
-        # Change 3-5 cells per update (more aggressive)
-        num_changes = random.randint(3, 5)
+        # Change 8-12 cells per update for more visible wall shifting
+        num_changes = random.randint(8, 12)
         changes_made = 0
         attempts = 0
         max_attempts = num_changes * 25
@@ -2370,8 +2516,8 @@ class MazeRunner:
         # Find passable cells near the current path that could become walls
         # This will force the player to take a detour
         path_adjacent_candidates = []
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(GRID_ROWS):
+            for j in range(GRID_COLS):
                 pos = (i, j)
                 if (pos != self.start and pos != self.goal and 
                     pos not in self.checkpoints and
@@ -2392,8 +2538,8 @@ class MazeRunner:
         
         # Find passable cells that are NOT on or near the path (safe to block)
         safe_passable_candidates = []
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(GRID_ROWS):
+            for j in range(GRID_COLS):
                 pos = (i, j)
                 if (pos != self.start and pos != self.goal and 
                     pos not in self.checkpoints and
@@ -2412,8 +2558,8 @@ class MazeRunner:
         
         # Find wall cells that could become passable (create alternative longer paths)
         wall_candidates = []
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
+        for i in range(GRID_ROWS):
+            for j in range(GRID_COLS):
                 pos = (i, j)
                 if (pos != self.start and pos != self.goal and
                     pos not in self.checkpoints and
@@ -2437,38 +2583,38 @@ class MazeRunner:
             
             pos = random.choice(path_adjacent_candidates)
             path_adjacent_candidates.remove(pos)
-            x, y = pos[0], pos[1]
+            row, col = pos[0], pos[1]
             
             # Temporarily convert to wall
-            original = self.grid[x][y]
-            self.grid[x][y] = TerrainType.LAVA
+            original = self.grid[row][col]
+            self.grid[row][col] = TerrainType.LAVA
             
             # Verify alternative path exists (should be longer now)
             if self.algorithm == Algorithm.DIJKSTRA:
-                test_result = self.dijkstra(player_pos, self.goal)
+                test_result = self.dijkstra(player_pos, goal_pos)
             elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                test_result = self.a_star(player_pos, self.goal, "manhattan")
+                test_result = self.a_star(player_pos, goal_pos, "manhattan")
             elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                test_result = self.a_star(player_pos, self.goal, "euclidean")
+                test_result = self.a_star(player_pos, goal_pos, "euclidean")
             elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                test_result = self.bidirectional_a_star(player_pos, self.goal)
+                test_result = self.bidirectional_a_star(player_pos, goal_pos)
             else:
-                test_result = self.a_star(player_pos, self.goal, "manhattan")
+                test_result = self.a_star(player_pos, goal_pos, "manhattan")
             
             # CRITICAL: Verify at least 2 paths exist after blocking
             # Check path count AFTER the change to ensure we still have 2 paths
             if test_result.path and len(test_result.path) > 0:
-                path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                path_count = self._count_paths(player_pos, goal_pos, self.algorithm)
                 if path_count >= 2:
                     # Alternative path exists and we have at least 2 paths, keep the change
                     changes_made += 1
                     primary_path = set(test_result.path)  # Update current path
                 else:
                     # Would reduce paths below 2, revert immediately
-                    self.grid[x][y] = original
+                    self.grid[row][col] = original
             else:
                 # No path exists, revert immediately
-                self.grid[x][y] = original
+                self.grid[row][col] = original
         
         # PRIORITY 2: Open walls in strategic locations to create alternative paths
         # This is CRITICAL to ensure at least 2 paths exist for algorithm comparison
@@ -2481,10 +2627,10 @@ class MazeRunner:
             
             pos = random.choice(wall_candidates)
             wall_candidates.remove(pos)
-            x, y = pos[0], pos[1]
+            row, col = pos[0], pos[1]
             
             # Temporarily convert wall to passable terrain
-            original = self.grid[x][y]
+            original = self.grid[row][col]
             rand = random.random()
             if rand < 0.6:
                 new_terrain = TerrainType.GRASS
@@ -2492,32 +2638,32 @@ class MazeRunner:
                 new_terrain = TerrainType.WATER
             else:
                 new_terrain = TerrainType.MUD
-            self.grid[x][y] = new_terrain
+            self.grid[row][col] = new_terrain
             
             # Verify at least 2 paths exist (opening walls should help)
             if self.algorithm == Algorithm.DIJKSTRA:
-                test_result = self.dijkstra(player_pos, self.goal)
+                test_result = self.dijkstra(player_pos, goal_pos)
             elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                test_result = self.a_star(player_pos, self.goal, "manhattan")
+                test_result = self.a_star(player_pos, goal_pos, "manhattan")
             elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                test_result = self.a_star(player_pos, self.goal, "euclidean")
+                test_result = self.a_star(player_pos, goal_pos, "euclidean")
             elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                test_result = self.bidirectional_a_star(player_pos, self.goal)
+                test_result = self.bidirectional_a_star(player_pos, goal_pos)
             else:
-                test_result = self.a_star(player_pos, self.goal, "manhattan")
+                test_result = self.a_star(player_pos, goal_pos, "manhattan")
             
             # Check path count AFTER opening the wall
             if test_result.path and len(test_result.path) > 0:
-                path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                path_count = self._count_paths(player_pos, goal_pos, self.algorithm)
                 if path_count >= 2:
                     changes_made += 1
                     primary_path = set(test_result.path)
                 else:
                     # Path count dropped below 2, revert
-                    self.grid[x][y] = original
+                    self.grid[row][col] = original
             else:
                 # No path exists, revert
-                self.grid[x][y] = original
+                self.grid[row][col] = original
         
         # PRIORITY 3: Close some safe passable cells (makes journey longer)
         # Only if we still have at least 2 paths
@@ -2529,36 +2675,39 @@ class MazeRunner:
             
             pos = random.choice(safe_passable_candidates)
             safe_passable_candidates.remove(pos)
-            x, y = pos[0], pos[1]
+            row, col = pos[0], pos[1]
             
             # Temporarily convert to wall
-            original = self.grid[x][y]
-            self.grid[x][y] = TerrainType.LAVA
+            original = self.grid[row][col]
+            self.grid[row][col] = TerrainType.LAVA
             
             # CRITICAL: Verify at least 2 paths still exist after closing
             if self.algorithm == Algorithm.DIJKSTRA:
-                test_result = self.dijkstra(player_pos, self.goal)
+                test_result = self.dijkstra(player_pos, goal_pos)
             elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                test_result = self.a_star(player_pos, self.goal, "manhattan")
+                test_result = self.a_star(player_pos, goal_pos, "manhattan")
             elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                test_result = self.a_star(player_pos, self.goal, "euclidean")
+                test_result = self.a_star(player_pos, goal_pos, "euclidean")
             elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                test_result = self.bidirectional_a_star(player_pos, self.goal)
+                test_result = self.bidirectional_a_star(player_pos, goal_pos)
             else:
-                test_result = self.a_star(player_pos, self.goal, "manhattan")
+                test_result = self.a_star(player_pos, goal_pos, "manhattan")
             
             # Check path count AFTER the change
             if test_result.path and len(test_result.path) > 0:
-                path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                path_count = self._count_paths(player_pos, goal_pos, self.algorithm)
                 if path_count >= 2:
                     changes_made += 1
                     primary_path = set(test_result.path)
+                else:
+                    # Would reduce paths below 2, revert immediately
+                    self.grid[row][col] = original
             else:
                 # Would reduce paths below 2, revert immediately
-                self.grid[x][y] = original
+                self.grid[row][col] = original
         
         # FINAL CHECK: Ensure at least 2 paths exist using current algorithm
-        final_path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+        final_path_count = self._count_paths(player_pos, goal_pos, self.algorithm)
         if final_path_count < 2:
             # Emergency: Open more walls to ensure 2 paths exist
             # This is critical for showcasing algorithm differences
@@ -2567,9 +2716,9 @@ class MazeRunner:
                 emergency_attempts += 1
                 pos = random.choice(wall_candidates)
                 wall_candidates.remove(pos)
-                x, y = pos[0], pos[1]
+                row, col = pos[0], pos[1]
                 
-                original = self.grid[x][y]
+                original = self.grid[row][col]
                 rand = random.random()
                 if rand < 0.6:
                     new_terrain = TerrainType.GRASS
@@ -2577,12 +2726,12 @@ class MazeRunner:
                     new_terrain = TerrainType.WATER
                 else:
                     new_terrain = TerrainType.MUD
-                self.grid[x][y] = new_terrain
+                self.grid[row][col] = new_terrain
                 
-                final_path_count = self._count_paths(player_pos, self.goal, self.algorithm)
+                final_path_count = self._count_paths(player_pos, goal_pos, self.algorithm)
                 if final_path_count < 2:
                     # Didn't help, revert
-                    self.grid[x][y] = original
+                    self.grid[row][col] = original
         
         # ALWAYS recompute AI path when walls change in Dynamic mode
         # This ensures the path adapts to the new maze configuration and current algorithm
@@ -2755,8 +2904,18 @@ class MazeRunner:
     
     def draw_grid(self):
         """Draw the maze grid with enhanced visuals"""
-        grid_width = GRID_SIZE * CELL_SIZE
-        grid_height = GRID_SIZE * CELL_SIZE
+        # Use dynamic cell size for Level Mode
+        if self.mode == GameMode.LEVEL:
+            cell_size = self.level_cell_size
+            grid_rows = len(self.grid)
+            grid_cols = len(self.grid[0])
+        else:
+            cell_size = CELL_SIZE
+            grid_rows = GRID_ROWS
+            grid_cols = GRID_COLS
+        
+        grid_width = grid_cols * cell_size
+        grid_height = grid_rows * cell_size
         visible_cells = None
         if self.blind_duel:
             visible_cells = self._compute_blind_visible_cells()
@@ -2765,16 +2924,16 @@ class MazeRunner:
         self.draw_rounded_rect(self.screen, (GRID_LEFT_PADDING, GRID_TOP_PADDING, grid_width, grid_height), 
                               CARD_BG, 12, 2, LIGHT_BG)
         
-        for i in range(GRID_SIZE):
-            for j in range(GRID_SIZE):
-                x = j * CELL_SIZE + GRID_LEFT_PADDING
-                y = i * CELL_SIZE + GRID_TOP_PADDING
+        for i in range(grid_rows):
+            for j in range(grid_cols):
+                x = j * cell_size + GRID_LEFT_PADDING
+                y = i * cell_size + GRID_TOP_PADDING
                 pos = (i, j)
 
                 if visible_cells is not None and pos not in visible_cells:
                     # Hide unseen cells with a deep shadow
-                    pygame.draw.rect(self.screen, (5, 6, 14), (x, y, CELL_SIZE, CELL_SIZE))
-                    pygame.draw.rect(self.screen, (15, 18, 32), (x, y, CELL_SIZE, CELL_SIZE), 1)
+                    pygame.draw.rect(self.screen, (5, 6, 14), (x, y, cell_size, cell_size))
+                    pygame.draw.rect(self.screen, (15, 18, 32), (x, y, cell_size, cell_size), 1)
                     continue
                 
                 # Get terrain color
@@ -2796,33 +2955,33 @@ class MazeRunner:
                     dark_color = TERRAIN_COLORS["GRASS_DARK"]
                 
                 # Draw cell base
-                pygame.draw.rect(self.screen, base_color, (x, y, CELL_SIZE, CELL_SIZE))
+                pygame.draw.rect(self.screen, base_color, (x, y, cell_size, cell_size))
                 
                 # Draw terrain texture (pass cell position for deterministic patterns)
                 self.draw_terrain_texture(self.screen, x, y, terrain, base_color, dark_color, (i, j))
                 
                 # Add subtle highlight overlay
-                highlight = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+                highlight = pygame.Surface((cell_size, cell_size), pygame.SRCALPHA)
                 highlight.fill((255, 255, 255, 20))
                 self.screen.blit(highlight, (x, y))
                 
                 # Draw reward indicator
                 if pos in self.active_rewards:
-                    reward_surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+                    reward_surf = pygame.Surface((cell_size, cell_size), pygame.SRCALPHA)
                     pulse = self.anim_manager.pulse(150, 255)
                     reward_surf.fill((*WARNING, int(pulse)))
                     self.screen.blit(reward_surf, (x, y))
                 
                 # AI Visualization (explored nodes) - always show when AI path is visible
                 if (self.show_ai_path or self.mode == GameMode.AI_DUEL) and pos in self.explored_nodes:
-                    overlay = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+                    overlay = pygame.Surface((cell_size, cell_size), pygame.SRCALPHA)
                     alpha = 80 if self.show_debug_view else 50  # More visible in debug view
                     overlay.fill((*TERRAIN_COLORS["EXPLORED"], alpha))
                     self.screen.blit(overlay, (x, y))
                 
                 # AI Visualization (frontier nodes) - always show when AI path is visible
                 if (self.show_ai_path or self.mode == GameMode.AI_DUEL) and pos in self.frontier_nodes:
-                    overlay = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+                    overlay = pygame.Surface((cell_size, cell_size), pygame.SRCALPHA)
                     alpha = 120 if self.show_debug_view else 70  # More visible in debug view
                     overlay.fill((*TERRAIN_COLORS["FRONTIER"], alpha))
                     self.screen.blit(overlay, (x, y))
@@ -2834,23 +2993,25 @@ class MazeRunner:
                     self.screen.blit(text, (x + 2, y + 2))
                 
                 # Draw AI path with animation
-                if self.show_ai_path and pos in self.ai_path:
-                    idx = self.ai_path.index(pos)
+                # pos is (row, col), AI path is in (col, row) format
+                # Convert pos to (col, row) to match AI path format
+                pos_colrow = (pos[1], pos[0])  # Convert from (row, col) to (col, row)
+                if self.show_ai_path and self.ai_path and pos_colrow in self.ai_path:
                     alpha = 140 + int(80 * self.anim_manager.pulse())
-                    circle_surf = pygame.Surface((CELL_SIZE-6, CELL_SIZE-6), pygame.SRCALPHA)
+                    circle_surf = pygame.Surface((cell_size-6, cell_size-6), pygame.SRCALPHA)
                     center = (circle_surf.get_width()//2, circle_surf.get_height()//2)
                     radius = circle_surf.get_width()//2
                     
-                    # Soft outer glow
-                    glow_color = (255, 220, 120, max(0, min(255, alpha - 40)))
+                    # Yellow color for path visualization
+                    glow_color = (255, 255, 0, max(0, min(255, alpha - 40)))  # Yellow glow
                     pygame.draw.circle(circle_surf, glow_color, center, radius, width=4)
                     
-                    # Inner solid fill
-                    fill_color = (255, 235, 150, alpha)
+                    # Inner solid fill (yellow)
+                    fill_color = (255, 255, 0, alpha)  # Yellow fill
                     pygame.draw.circle(circle_surf, fill_color, center, radius-3)
                     
                     # Sparkling overlay for more glow effect
-                    sparkle = pygame.Surface((CELL_SIZE-16, CELL_SIZE-16), pygame.SRCALPHA)
+                    sparkle = pygame.Surface((cell_size-16, cell_size-16), pygame.SRCALPHA)
                     sparkle_center = (sparkle.get_width()//2, sparkle.get_height()//2)
                     sparkle_radius = sparkle.get_width()//2
                     pygame.draw.circle(sparkle, (255, 255, 200, int(alpha*0.8)), sparkle_center, sparkle_radius)
@@ -2866,7 +3027,7 @@ class MazeRunner:
                     # Draw pulsing orange glow for the hint cell
                     hint_alpha = int(150 + 80 * self.anim_manager.pulse(1.5))
                     # Create glow overlay (regular surface, not SRCALPHA)
-                    hint_glow = pygame.Surface((CELL_SIZE, CELL_SIZE))
+                    hint_glow = pygame.Surface((cell_size, cell_size))
                     # Orange color (RGB)
                     orange_color = (255, 165, 0)  # Orange
                     # Fill with orange, then set alpha for blitting
@@ -2875,15 +3036,15 @@ class MazeRunner:
                     self.screen.blit(hint_glow, (x, y))
                 
                 # Cell border
-                pygame.draw.rect(self.screen, LIGHT_BG, (x, y, CELL_SIZE, CELL_SIZE), 1)
+                pygame.draw.rect(self.screen, LIGHT_BG, (x, y, cell_size, cell_size), 1)
         
         # Draw checkpoints with enhanced animation (not in explore mode)
         if self.mode != GameMode.EXPLORE:
             for cp in self.checkpoints:
-                x, y = cp[1] * CELL_SIZE + GRID_LEFT_PADDING, cp[0] * CELL_SIZE + GRID_TOP_PADDING
+                x, y = cp[1] * cell_size + GRID_LEFT_PADDING, cp[0] * cell_size + GRID_TOP_PADDING
                 pulse = self.anim_manager.pulse(0.7, 1.0)
-                size = int(CELL_SIZE * 0.65 * pulse)
-                offset = (CELL_SIZE - size) // 2
+                size = int(cell_size * 0.65 * pulse)
+                offset = (cell_size - size) // 2
                 
                 checkpoint_surf = pygame.Surface((size, size), pygame.SRCALPHA)
                 pygame.draw.circle(checkpoint_surf, TERRAIN_COLORS["CHECKPOINT"], 
@@ -2895,22 +3056,22 @@ class MazeRunner:
                 
                 if cp in self.visited_checkpoints:
                     # Checkmark
-                    check_surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+                    check_surf = pygame.Surface((cell_size, cell_size), pygame.SRCALPHA)
                     pygame.draw.line(check_surf, SUCCESS, 
-                                   (CELL_SIZE*0.25, CELL_SIZE*0.5), 
-                                   (CELL_SIZE*0.45, CELL_SIZE*0.7), 4)
+                                   (cell_size*0.25, cell_size*0.5), 
+                                   (cell_size*0.45, cell_size*0.7), 4)
                     pygame.draw.line(check_surf, SUCCESS, 
-                                   (CELL_SIZE*0.45, CELL_SIZE*0.7), 
-                                   (CELL_SIZE*0.75, CELL_SIZE*0.3), 4)
+                                   (cell_size*0.45, cell_size*0.7), 
+                                   (cell_size*0.75, cell_size*0.3), 4)
                     self.screen.blit(check_surf, (x, y))
         
         # Draw start and goal with enhanced styling
-        start_x, start_y = self.start[1] * CELL_SIZE + GRID_LEFT_PADDING, self.start[0] * CELL_SIZE + GRID_TOP_PADDING
-        goal_x, goal_y = self.goal[1] * CELL_SIZE + GRID_LEFT_PADDING, self.goal[0] * CELL_SIZE + GRID_TOP_PADDING
+        start_x, start_y = self.start[1] * cell_size + GRID_LEFT_PADDING, self.start[0] * cell_size + GRID_TOP_PADDING
+        goal_x, goal_y = self.goal[1] * cell_size + GRID_LEFT_PADDING, self.goal[0] * cell_size + GRID_TOP_PADDING
         
         # Start position with glow
-        glow_size = int(CELL_SIZE * self.anim_manager.pulse(1.1, 1.3))
-        glow_offset = (CELL_SIZE - glow_size) // 2
+        glow_size = int(cell_size * self.anim_manager.pulse(1.1, 1.3))
+        glow_offset = (cell_size - glow_size) // 2
         glow_surf = pygame.Surface((glow_size, glow_size), pygame.SRCALPHA)
         pygame.draw.circle(glow_surf, (*TERRAIN_COLORS["START"], 100), 
                          (glow_size//2, glow_size//2), glow_size//2)
@@ -2950,13 +3111,18 @@ class MazeRunner:
                          (glow_size//2, glow_size//2), glow_size//2)
         self.screen.blit(glow_surf, (goal_x + glow_offset, goal_y + glow_offset))
         
-        # Draw Pacman character
-        player_x = self.player_pos[1] * CELL_SIZE + GRID_LEFT_PADDING + CELL_SIZE // 2
-        player_y = self.player_pos[0] * CELL_SIZE + GRID_TOP_PADDING + CELL_SIZE // 2
-        pacman_size = (CELL_SIZE - 10) // 2
+        # Draw Pacman character (use dynamic cell size for Level Mode)
+        if self.mode == GameMode.LEVEL:
+            cell_size = self.level_cell_size
+        else:
+            cell_size = CELL_SIZE
+        
+        player_x = self.player_pos[1] * cell_size + GRID_LEFT_PADDING + cell_size // 2
+        player_y = self.player_pos[0] * cell_size + GRID_TOP_PADDING + cell_size // 2
+        pacman_size = (cell_size - 10) // 2
         
         # Player shadow
-        shadow = pygame.Surface((CELL_SIZE-8, CELL_SIZE-8), pygame.SRCALPHA)
+        shadow = pygame.Surface((cell_size-8, cell_size-8), pygame.SRCALPHA)
         pygame.draw.circle(shadow, (0, 0, 0, 120), 
                          (shadow.get_width()//2, shadow.get_height()//2+2), 
                          shadow.get_width()//2)
@@ -3034,12 +3200,18 @@ class MazeRunner:
         
         # Draw AI Ghost (in duel mode)
         if self.mode == GameMode.AI_DUEL:
-            ai_x = self.ai_pos[1] * CELL_SIZE + GRID_LEFT_PADDING + CELL_SIZE // 2
-            ai_y = self.ai_pos[0] * CELL_SIZE + GRID_TOP_PADDING + CELL_SIZE // 2
-            ghost_size = (CELL_SIZE - 10) // 2
+            # Use dynamic cell size for Level Mode (though AI_DUEL won't use it, keep consistent)
+            if self.mode == GameMode.LEVEL:
+                cell_size = self.level_cell_size
+            else:
+                cell_size = CELL_SIZE
+            
+            ai_x = self.ai_pos[1] * cell_size + GRID_LEFT_PADDING + cell_size // 2
+            ai_y = self.ai_pos[0] * cell_size + GRID_TOP_PADDING + cell_size // 2
+            ghost_size = (cell_size - 10) // 2
             
             # Ghost shadow
-            shadow = pygame.Surface((CELL_SIZE-8, CELL_SIZE-8), pygame.SRCALPHA)
+            shadow = pygame.Surface((cell_size-8, cell_size-8), pygame.SRCALPHA)
             pygame.draw.circle(shadow, (0, 0, 0, 120), 
                              (shadow.get_width()//2, shadow.get_height()//2+2), 
                              shadow.get_width()//2)
@@ -3135,8 +3307,8 @@ class MazeRunner:
             fog_surface = pygame.Surface((grid_width, grid_height), pygame.SRCALPHA)
             reveal_radius = 3  # Manhattan distance
             
-            for i in range(GRID_SIZE):
-                for j in range(GRID_SIZE):
+            for i in range(GRID_ROWS):
+                for j in range(GRID_COLS):
                     pos = (i, j)
                     dist = abs(i - self.player_pos[0]) + abs(j - self.player_pos[1])
                     
@@ -3165,7 +3337,7 @@ class MazeRunner:
                         continue
                     nx = cx + dx
                     ny = cy + dy
-                    if 0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE:
+                    if 0 <= nx < GRID_COLS and 0 <= ny < GRID_ROWS:
                         visible.add((nx, ny))
 
         reveal(tuple(self.player_pos))
@@ -3174,8 +3346,8 @@ class MazeRunner:
 
     def _draw_blind_duel_overlay(self, visible_cells: Optional[Set[Tuple[int, int]]]):
         """Mask the grid so only immediate surroundings stay visible."""
-        grid_width = GRID_SIZE * CELL_SIZE
-        grid_height = GRID_SIZE * CELL_SIZE
+        grid_width = GRID_ROWS * CELL_SIZE
+        grid_height = GRID_ROWS * CELL_SIZE
         mask = pygame.Surface((grid_width, grid_height), pygame.SRCALPHA)
         mask.fill((2, 4, 10, 245))
 
@@ -3206,7 +3378,7 @@ class MazeRunner:
         if self.mode != GameMode.AI_DUEL:
             return
 
-        grid_surface = pygame.Surface((GRID_SIZE * CELL_SIZE, GRID_SIZE * CELL_SIZE), pygame.SRCALPHA)
+        grid_surface = pygame.Surface((GRID_ROWS * CELL_SIZE, GRID_ROWS * CELL_SIZE), pygame.SRCALPHA)
         self._draw_single_trail(grid_surface, self.player_trail, (255, 225, 90))
         self._draw_single_trail(grid_surface, self.ai_trail, (100, 180, 255))
         self.screen.blit(grid_surface, (GRID_LEFT_PADDING, GRID_TOP_PADDING))
@@ -3229,135 +3401,58 @@ class MazeRunner:
         pygame.draw.aalines(surface, (*color, 255), False, points)
 
     def draw_info_panel(self):
-        """Blueprint-inspired side column shown in the mockup."""
-        column_x = GRID_LEFT_PADDING + GRID_SIZE * CELL_SIZE + SIDEBAR_SPACING
-        column_width = INFO_PANEL_WIDTH
-        column_rect = pygame.Rect(column_x - 10, 8, column_width + 20, WINDOW_HEIGHT - 16)
-        pygame.draw.rect(self.screen, (6, 6, 10), column_rect, border_radius=30)
-        pygame.draw.rect(self.screen, (16, 16, 22), column_rect.inflate(-10, -10), border_radius=26)
+        """Side panel on the right with title, badges, and stats"""
+        # Side panel positioned on the right (after game board which is 70%)
+        column_x = GAME_BOARD_WIDTH + 10  # Add left padding
+        column_y = 10  # Top padding
+        column_width = INFO_PANEL_WIDTH - 20  # Subtract padding from width
+        column_height = WINDOW_HEIGHT - 20  # Subtract top and bottom padding
+        
+        # Side panel background
+        column_rect = pygame.Rect(column_x - 10, column_y - 10, column_width + 20, column_height + 20)
+        pygame.draw.rect(self.screen, (6, 6, 10), column_rect)
+        pygame.draw.rect(self.screen, (16, 16, 22), column_rect.inflate(-2, -2), 1)
 
+        # Title
         title_font = getattr(self, "brand_font_large", self.title_font)
         title_surf = title_font.render("MAZERUNNER X", True, (245, 228, 90))
-        self.screen.blit(title_surf, title_surf.get_rect(center=(column_x + column_width // 2, 40)))
+        title_rect = title_surf.get_rect(center=(column_x + column_width // 2, 30))
+        self.screen.blit(title_surf, title_rect)
 
-        card_width = column_width - 30
-
-        content_top = 80
-        bottom_badge_height = 60
-        content_bottom = WINDOW_HEIGHT - 25 - bottom_badge_height
-        content_height = max(200, content_bottom - content_top)
-
-        # Compute responsive card heights so everything fits in the window
-        if self.mode == GameMode.AI_DUEL:
-            # Ratios: player, AI, controls, terrain
-            ratios = (0.26, 0.18, 0.34, 0.22)
-            mins = (130, 110, 150, 130)
-        else:
-            # No AI card
-            ratios = (0.32, 0.0, 0.38, 0.30)
-            # Reduced minimum controls height for explore, dynamic, multigoal modes
-            # Need space for ~11 controls (removed Fog of War and Compare): header (65px) + 11 lines (22px each) = 307px
-            # Using 280px minimum + 22px extra = 302px total to show all controls including "H - Hint"
-            # Terrain card needs: header (65px) + 4 lines (22px each) = 153px minimum
-            mins = (130, 0, 280, 153)  # Increased terrain minimum to show all 4 terrain lines
-
-        raw_player = int(content_height * ratios[0])
-        raw_ai = int(content_height * ratios[1])
-        raw_controls = int(content_height * ratios[2])
-        raw_terrain = content_height - (raw_player + raw_ai + raw_controls)
-
-        player_height = max(mins[0], raw_player)
-        ai_height = max(mins[1], raw_ai) if self.mode == GameMode.AI_DUEL else 0
-        controls_height = max(mins[2], raw_controls)
-        # Add extra height for "H - Hint" in non-AI Duel modes (one line = 22 pixels)
-        if self.mode != GameMode.AI_DUEL:
-            controls_height += 22
-        terrain_height = max(mins[3], raw_terrain)
-
-        # If we overflow content_height due to mins, shrink terrain to fit
-        used = player_height + ai_height + controls_height + terrain_height
-        if used > content_height:
-            overflow = used - content_height
-            terrain_height = max(mins[3], terrain_height - overflow)
-
-        player_rect = pygame.Rect(column_x + 15, content_top, card_width, player_height)
-        player_lines = [
-            f"Position: ({self.player_pos[0]}, {self.player_pos[1]})",
-            f"Path Length: {len(self.player_path)}",
-            f"Total Cost: {self.player_cost:.1f}"
-        ]
-        # Only show checkpoints if not in explore mode
-        if self.mode != GameMode.EXPLORE:
-            player_lines.append(f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}")
-        # Energy shown in explore and multigoal modes
-        if (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL) and self.energy_system:
-            player_lines.append(f"Energy: {self.player_energy:.1f}/{self.max_energy:.0f}")
-        if self.mode == GameMode.AI_DUEL:
-            player_lines.append(f"Duel: {'Blind' if self.blind_duel else 'Normal'}")
-        self._draw_side_card(player_rect, "PLAYER STATS", player_lines, (188, 104, 48))
+        # Game Mode and Algorithm badges side by side (below title)
+        badge_y = 70
+        badge_height = 50
+        badge_width = (column_width - 30) // 2 - 5  # Two badges with small gap
+        left_badge_x = column_x + 15
+        right_badge_x = column_x + 15 + badge_width + 10
         
-        # Draw energy bar in explore and multigoal modes
-        if (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL) and self.energy_system:
-            self._draw_energy_bar(player_rect, player_lines)
+        game_mode_rect = pygame.Rect(left_badge_x, badge_y, badge_width, badge_height)
+        algo_rect = pygame.Rect(right_badge_x, badge_y, badge_width, badge_height)
+        
+        self._draw_badge(game_mode_rect, "MODE", self.mode.value.replace("_", " ").upper(),
+                         (150, 82, 236), small=True)
+        
+        algo_names = {
+            Algorithm.DIJKSTRA: "DIJKSTRA",
+            Algorithm.ASTAR_MANHATTAN: "A* MANHATTAN",
+            Algorithm.ASTAR_EUCLIDEAN: "A* EUCLIDEAN",
+            Algorithm.BIDIRECTIONAL: "BIDIRECTIONAL",
+            Algorithm.MULTI_GOAL: "MULTI GOAL"
+        }
+        self._draw_badge(algo_rect, "ALGO", algo_names.get(self.algorithm, "UNKNOWN"),
+                         (34, 110, 220), small=True)
 
-        controls = [
-            "Arrow Keys - Move",
-            "Mouse - Click to move",
-            "SPACE - Compute Path",
-            "V - Toggle Path",
-            "P - Music",
-            "R - Restart",
-            "ESC - Pause",
-            "F11 - Fullscreen"
-        ]
-        # Add "A - Change Algorithm" only for non-multigoal modes
-        if self.mode != GameMode.MULTI_GOAL:
-            controls.insert(5, "A - Change Algorithm")
-        # Add "E - Enable Energy Fuel" in explore and multigoal modes
-        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
-            # Insert "E - Enable Energy Fuel" where "D - Debug View" would be (after "P - Music")
-            controls.insert(5, "E - Enable Energy Fuel")
-        else:
-            # Add "D - Debug View" for non-explore modes
-            controls.insert(5, "D - Debug View")
-        # Add "H - Hint" for all modes except AI Duel (after "R - Restart", which is now at index 7)
-        if self.mode != GameMode.AI_DUEL:
-            # After inserting at index 5, "R - Restart" is at index 7, so insert "H - Hint" at index 8
-            controls.insert(8, "H - Hint")
-        # Add "F - Fog of War" and "C - Compare" only for AI Duel mode
-        if self.mode == GameMode.AI_DUEL:
-            controls.insert(8, "F - Fog of War")
-            controls.insert(9, "C - Compare")
-        next_top = player_rect.bottom + 20
-
-        if self.mode == GameMode.AI_DUEL:
-            ai_rect = pygame.Rect(column_x + 15, next_top, card_width, ai_height)
-            ai_lines = [
-                f"Total Cost: {self.ai_cost:.1f}",
-                f"Pos: ({self.ai_pos[0]}, {self.ai_pos[1]})",
-                f"Path Length: {len(self.ai_path)}" if self.ai_path else "Path Length: —",
-            ]
-            if self.pathfinding_result:
-                ai_lines.append(f"Nodes: {self.pathfinding_result.nodes_explored}")
-                ai_lines.append(f"Time: {self.pathfinding_result.computation_time:.1f}ms")
-            ai_lines.append(f"Duel Mode: {'Blind' if self.blind_duel else 'Normal'}")
-            self._draw_side_card(ai_rect, "AI STATS", ai_lines, (120, 32, 32))
-            next_top = ai_rect.bottom + 20
-
-        controls_rect = pygame.Rect(column_x + 15, next_top, card_width, controls_height)
-        self._draw_side_card(controls_rect, "CONTROLS", controls, (18, 110, 60))
-
-        terrain_rect = pygame.Rect(column_x + 15, controls_rect.bottom + 20, card_width, terrain_height)
-        terrain_lines = [
-            "Grass — cost 1",
-            "Water — cost 3",
-            "Mud   — cost 5",
-            "Lava  — impassable"
-        ]
-        self._draw_side_card(terrain_rect, "TERRAIN COST", terrain_lines, (22, 126, 70))
-
-        # Tell badge renderer where the column ends so cards never overlap
-        self._badge_y_override = terrain_rect.bottom + 12
+        # Delegate to mode-specific modules for card layout
+        if self.mode == GameMode.EXPLORE:
+            mode_explore.draw_explore_panel(self, self.screen, column_x, column_width, badge_y, badge_height)
+        elif self.mode == GameMode.DYNAMIC:
+            mode_dynamic.draw_dynamic_panel(self, self.screen, column_x, column_width, badge_y, badge_height)
+        elif self.mode == GameMode.MULTI_GOAL:
+            mode_multi_goal.draw_multi_goal_panel(self, self.screen, column_x, column_width, badge_y, badge_height)
+        elif self.mode == GameMode.AI_DUEL:
+            mode_ai_duel.draw_ai_duel_panel(self, self.screen, column_x, column_width, badge_y, badge_height)
+        elif self.mode == GameMode.LEVEL:
+            mode_level.draw_level_panel(self, self.screen, column_x, column_width, badge_y, badge_height)
 
         self._draw_bottom_badges()
 
@@ -3400,18 +3495,18 @@ class MazeRunner:
 
         body_font = self.body_font
         usable_height = rect.height - 65
-        line_height = 22
+        line_height = 18
         max_items = max(1, usable_height // line_height)
         for idx, line in enumerate(lines[:max_items]):
             if not line:
                 continue
             text = body_font.render(line, True, TEXT_WHITE)
-            self.screen.blit(text, (rect.x + 18, rect.y + 60 + idx * 22))
+            self.screen.blit(text, (rect.x + 18, rect.y + 60 + idx * 18))
 
     def _draw_energy_bar(self, card_rect: pygame.Rect, lines):
         """Draw energy bar in Player Stats card for explore mode."""
         # Calculate position below the last line of text
-        bar_y = card_rect.y + 60 + len(lines) * 22 + 8
+        bar_y = card_rect.y + 60 + len(lines) * 18 + 8
         bar_x = card_rect.x + 18
         bar_width = card_rect.width - 36
         bar_height = 12
@@ -3448,44 +3543,26 @@ class MazeRunner:
         pygame.draw.rect(self.screen, (255, 255, 255, 100), bg_rect, width=1, border_radius=6)
 
     def _draw_bottom_badges(self):
-        total_width = GRID_SIZE * CELL_SIZE
-        start_x = GRID_LEFT_PADDING
-        badge_height = 56
-        default_y = GRID_TOP_PADDING + GRID_SIZE * CELL_SIZE - 10
-        badge_y = getattr(self, "_badge_y_override", None)
-        y = badge_y if badge_y is not None else default_y
-        # Clamp inside window so badges never disappear off-screen
-        y = min(max(GRID_TOP_PADDING, y), WINDOW_HEIGHT - badge_height - 10)
-        left_width = int(total_width * 0.58)
-        right_width = total_width - left_width - 8
+        """Bottom badges are now integrated into the side panel, so this is no longer needed."""
+        pass
 
-        game_mode_rect = pygame.Rect(start_x, y, left_width, badge_height)
-        algo_rect = pygame.Rect(game_mode_rect.right + 8, y, right_width, badge_height)
-
-        self._draw_badge(game_mode_rect, "Game Mode", self.mode.value.replace("_", " ").upper(),
-                         (150, 82, 236))
-
-        algo_names = {
-            Algorithm.DIJKSTRA: "DIJKSTRA",
-            Algorithm.ASTAR_MANHATTAN: "A* MANHATTAN",
-            Algorithm.ASTAR_EUCLIDEAN: "A* EUCLIDEAN",
-            Algorithm.BIDIRECTIONAL: "BIDIRECTIONAL",
-            Algorithm.MULTI_GOAL: "MULTI GOAL"
-        }
-        self._draw_badge(algo_rect, "Algorithm", algo_names.get(self.algorithm, "UNKNOWN"),
-                         (34, 110, 220))
-
-        if hasattr(self, "_badge_y_override"):
-            delattr(self, "_badge_y_override")
-
-    def _draw_badge(self, rect: pygame.Rect, label: str, value: str, color):
-        pygame.draw.rect(self.screen, color, rect, border_radius=18)
-        label_font = self.small_font
-        value_font = getattr(self, "brand_font_small", self.heading_font)
+    def _draw_badge(self, rect: pygame.Rect, label: str, value: str, color, small=False):
+        pygame.draw.rect(self.screen, color, rect, border_radius=12)
+        if small:
+            label_font = self.small_font
+            value_font = self.body_font
+            label_y = rect.y + 6
+            value_y = rect.y + 20
+        else:
+            label_font = self.small_font
+            value_font = getattr(self, "brand_font_small", self.heading_font)
+            label_y = rect.y + 8
+            value_y = rect.y + 28
+        
         label_surf = label_font.render(label.upper(), True, TEXT_WHITE)
-        self.screen.blit(label_surf, (rect.x + 16, rect.y + 8))
+        self.screen.blit(label_surf, (rect.x + 10, label_y))
         value_surf = value_font.render(value, True, TEXT_WHITE)
-        self.screen.blit(value_surf, (rect.x + 16, rect.y + 28))
+        self.screen.blit(value_surf, (rect.x + 10, value_y))
 
     def _create_placeholder_background(self):
         """Create a procedural gradient placeholder background Surface."""
@@ -3530,7 +3607,7 @@ class MazeRunner:
         except Exception:
             pass
         
-        panel_x = GRID_LEFT_PADDING + GRID_SIZE * CELL_SIZE + SIDEBAR_SPACING
+        panel_x = GRID_LEFT_PADDING + GRID_ROWS * CELL_SIZE + SIDEBAR_SPACING
         y_offset = 20
         spacing = 12  # Increased spacing for better breathing room
         
@@ -4051,6 +4128,82 @@ class MazeRunner:
         else:
             self.countdown_phase = 3
     
+    def update_level_announcement(self, current_time: float):
+        """Update level announcement state for Level Mode"""
+        if not self.level_announcement_active:
+            return
+        if self.level_announcement_start_time is None:
+            self.level_announcement_start_time = current_time
+        
+        elapsed = current_time - self.level_announcement_start_time
+        
+        if elapsed >= self.level_announcement_duration:
+            # Announcement finished, start countdown
+            self.level_announcement_active = False
+            self.level_announcement_start_time = None
+            self.level_countdown_active = True
+            self.level_countdown_start_time = None
+    
+    def update_level_countdown(self, current_time: float):
+        """Update level countdown state for Level Mode"""
+        if not self.level_countdown_active:
+            return
+        if self.level_countdown_start_time is None:
+            self.level_countdown_start_time = current_time
+        
+        elapsed = current_time - self.level_countdown_start_time
+        
+        if elapsed >= self.level_countdown_duration:
+            # Countdown finished
+            self.level_countdown_active = False
+            self.level_countdown_phase = None
+            self.level_countdown_start_time = None
+        elif elapsed >= 3.0:
+            self.level_countdown_phase = "Go"
+        elif elapsed >= 2.0:
+            self.level_countdown_phase = 1
+        elif elapsed >= 1.0:
+            self.level_countdown_phase = 2
+        else:
+            self.level_countdown_phase = 3
+    
+    def draw_level_announcement(self):
+        """Draw level announcement overlay for Level Mode"""
+        if not self.level_announcement_active:
+            return
+        
+        # Semi-transparent overlay
+        overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 180))
+        self.screen.blit(overlay, (0, 0))
+        
+        # Draw level text
+        level_font = pygame.font.Font(None, 80)
+        level_text = level_font.render(self.level_announcement_text, True, (255, 255, 255))
+        text_rect = level_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2))
+        self.screen.blit(level_text, text_rect)
+    
+    def draw_level_countdown(self):
+        """Draw countdown overlay for Level Mode"""
+        if not self.level_countdown_active or self.level_countdown_phase is None:
+            return
+        
+        # Semi-transparent overlay
+        overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        self.screen.blit(overlay, (0, 0))
+        
+        # Draw countdown number or "Go"
+        if isinstance(self.level_countdown_phase, int):
+            countdown_font = pygame.font.Font(None, 150)
+            countdown_text = countdown_font.render(str(self.level_countdown_phase), True, (255, 255, 100))
+        else:
+            countdown_font = pygame.font.Font(None, 120)
+            countdown_text = countdown_font.render(self.level_countdown_phase, True, (100, 255, 100))
+        
+        text_rect = countdown_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2))
+        self.screen.blit(countdown_text, text_rect)
+    
     def draw_countdown(self):
         """Draw countdown overlay for AI Duel Mode"""
         if not self.countdown_active or self.countdown_phase is None:
@@ -4178,6 +4331,11 @@ class MazeRunner:
             if self.mode == GameMode.AI_DUEL and not self.paused:
                 self.update_countdown(current_time)
             
+            # Update level announcement and countdown for Level Mode
+            if self.mode == GameMode.LEVEL and not self.paused:
+                self.update_level_announcement(current_time)
+                self.update_level_countdown(current_time)
+            
             # Handle events
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
@@ -4189,7 +4347,9 @@ class MazeRunner:
                 # Mouse click control
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:  # Left mouse button
-                        if not self.paused:  # Only allow movement when not paused
+                        # Prevent movement during level announcement/countdown
+                        level_blocked = self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)
+                        if not self.paused and not level_blocked:  # Only allow movement when not paused
                             mouse_x, mouse_y = self._normalize_point(event.pos)
                             # If the return-to-menu button was clicked, exit to menu
                             # Return-to-menu button removed; clicks here will be handled as grid clicks below.
@@ -4197,16 +4357,27 @@ class MazeRunner:
                             # Check if click is within the grid area
                             grid_start_x = GRID_LEFT_PADDING
                             grid_start_y = GRID_TOP_PADDING
-                            grid_width = GRID_SIZE * CELL_SIZE
-                            grid_height = GRID_SIZE * CELL_SIZE
+                            
+                            # Use dynamic cell size for Level Mode
+                            if self.mode == GameMode.LEVEL:
+                                cell_size = self.level_cell_size
+                                grid_rows = len(self.grid)
+                                grid_cols = len(self.grid[0])
+                            else:
+                                cell_size = CELL_SIZE
+                                grid_rows = GRID_ROWS
+                                grid_cols = GRID_COLS
+                            
+                            grid_width = grid_cols * cell_size
+                            grid_height = grid_rows * cell_size
 
                             if (grid_start_x <= mouse_x < grid_start_x + grid_width and
                                 grid_start_y <= mouse_y < grid_start_y + grid_height):
                                 # Calculate which cell was clicked
-                                cell_j = int((mouse_x - grid_start_x) // CELL_SIZE)
-                                cell_i = int((mouse_y - grid_start_y) // CELL_SIZE)
+                                cell_j = int((mouse_x - grid_start_x) // cell_size)
+                                cell_i = int((mouse_y - grid_start_y) // cell_size)
 
-                                if 0 <= cell_i < GRID_SIZE and 0 <= cell_j < GRID_SIZE:
+                                if 0 <= cell_i < grid_rows and 0 <= cell_j < grid_cols:
                                     target_pos = (cell_i, cell_j)
 
                                     # Check if target is valid (not lava)
@@ -4228,22 +4399,25 @@ class MazeRunner:
                     elif event.key == pygame.K_F11:
                         self._toggle_fullscreen()
                     elif event.key == pygame.K_UP:
-                        if not self.paused:
+                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
                             self.move_player(-1, 0)
                     elif event.key == pygame.K_DOWN:
-                        if not self.paused:
+                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
                             self.move_player(1, 0)
                     elif event.key == pygame.K_LEFT:
-                        if not self.paused:
+                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
                             self.move_player(0, -1)
                     elif event.key == pygame.K_RIGHT:
-                        if not self.paused:
+                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
                             self.move_player(0, 1)
                     elif event.key == pygame.K_SPACE:
                         if not self.paused:
                             self.compute_ai_path()
                     elif event.key == pygame.K_v:
                         self.show_ai_path = not self.show_ai_path
+                        if self.show_ai_path:
+                            # Compute path immediately when toggled on
+                            self.compute_ai_path()
                     elif event.key == pygame.K_d:
                         self.show_debug_view = not self.show_debug_view
                     elif event.key == pygame.K_p:
@@ -4262,24 +4436,27 @@ class MazeRunner:
                             self.hint_active = not self.hint_active
                             if self.hint_active:
                                 # Calculate next best move using current algorithm
+                                player_xy = (self.player_pos[1], self.player_pos[0])
+                                goal_xy = (self.goal[1], self.goal[0])
                                 if self.algorithm == Algorithm.DIJKSTRA:
-                                    result = self.dijkstra(tuple(self.player_pos), self.goal)
-                            elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                            elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
-                            elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                                result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
-                            else:
-                                result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
-                            
-                            # Store only the next cell (second position in path, first is current position)
-                            if result.path and len(result.path) > 1:
-                                self.hint_position = result.path[1]
+                                    result = self.dijkstra(player_xy, goal_xy)
+                                elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                                    result = self.a_star(player_xy, goal_xy, "manhattan")
+                                elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                                    result = self.a_star(player_xy, goal_xy, "euclidean")
+                                elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                                    result = self.bidirectional_a_star(player_xy, goal_xy)
+                                else:
+                                    result = self.a_star(player_xy, goal_xy, "manhattan")
+
+                                # Store only the next cell - convert (col, row) back to (row, col) for rendering
+                                if result.path and len(result.path) > 1:
+                                    next_xy = result.path[1]
+                                    self.hint_position = (next_xy[1], next_xy[0])  # Convert (col, row) to (row, col)
+                                else:
+                                    self.hint_position = None
                             else:
                                 self.hint_position = None
-                        else:
-                            self.hint_position = None
                     elif event.key == pygame.K_a:
                         # Cycle through algorithms (not available in multigoal mode)
                         if self.mode != GameMode.MULTI_GOAL:
@@ -4293,16 +4470,18 @@ class MazeRunner:
                                 self.compute_ai_path()
                             # Recalculate hint if active
                             if self.hint_active and self.mode != GameMode.AI_DUEL:
+                                player_xy = (self.player_pos[1], self.player_pos[0])
+                                goal_xy = (self.goal[1], self.goal[0])
                                 if self.algorithm == Algorithm.DIJKSTRA:
-                                    result = self.dijkstra(tuple(self.player_pos), self.goal)
+                                    result = self.dijkstra(player_xy, goal_xy)
                                 elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
-                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                    result = self.a_star(player_xy, goal_xy, "manhattan")
                                 elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
-                                    result = self.a_star(tuple(self.player_pos), self.goal, "euclidean")
+                                    result = self.a_star(player_xy, goal_xy, "euclidean")
                                 elif self.algorithm == Algorithm.BIDIRECTIONAL:
-                                    result = self.bidirectional_a_star(tuple(self.player_pos), self.goal)
+                                    result = self.bidirectional_a_star(player_xy, goal_xy)
                                 else:
-                                    result = self.a_star(tuple(self.player_pos), self.goal, "manhattan")
+                                    result = self.a_star(player_xy, goal_xy, "manhattan")
                                 if result.path and len(result.path) > 1:
                                     self.hint_position = result.path[1]
                                 else:
@@ -4322,8 +4501,8 @@ class MazeRunner:
                         # Toggle energy system (explore and multigoal modes)
                         if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
                             self.energy_system = not self.energy_system
-                        if self.energy_system:
-                            self.player_energy = self.max_energy
+                            if self.energy_system:
+                                self.player_energy = self.max_energy
                     elif event.key == pygame.K_c:
                         # Toggle algorithm comparison (only available in AI Duel mode)
                         if self.mode == GameMode.AI_DUEL:
@@ -4334,6 +4513,28 @@ class MazeRunner:
             # Update systems (only when not paused)
             if not self.paused:
                 self.update_rewards()
+
+                # Auto-refresh hint each frame when active (except AI Duel)
+                if self.hint_active and self.mode != GameMode.AI_DUEL and not self.game_over:
+                    player_xy = (self.player_pos[1], self.player_pos[0])
+                    goal_xy = (self.goal[1], self.goal[0])
+                    if self.algorithm == Algorithm.DIJKSTRA:
+                        hint_result = self.dijkstra(player_xy, goal_xy)
+                    elif self.algorithm == Algorithm.ASTAR_MANHATTAN:
+                        hint_result = self.a_star(player_xy, goal_xy, "manhattan")
+                    elif self.algorithm == Algorithm.ASTAR_EUCLIDEAN:
+                        hint_result = self.a_star(player_xy, goal_xy, "euclidean")
+                    elif self.algorithm == Algorithm.BIDIRECTIONAL:
+                        hint_result = self.bidirectional_a_star(player_xy, goal_xy)
+                    else:
+                        hint_result = self.a_star(player_xy, goal_xy, "manhattan")
+
+                    # Convert (col, row) back to (row, col) for rendering
+                    if hint_result.path and len(hint_result.path) > 1:
+                        next_xy = hint_result.path[1]
+                        self.hint_position = (next_xy[1], next_xy[0])  # Convert (col, row) to (row, col)
+                    else:
+                        self.hint_position = None
                 
                 # Energy drain (only for non-explore and non-multigoal modes)
                 # In explore and multigoal modes, energy only decreases when player moves (based on terrain cost)
@@ -4368,17 +4569,12 @@ class MazeRunner:
                         self.move_ai()
                         ai_move_timer = 0
                 
-                # Check if player is stuck or blocked (in dynamic mode, check for blocking more frequently)
+                # Check if player is stuck (not in dynamic mode - dynamic mode uses update_dynamic_walls which ensures paths exist)
                 self.stuck_check_timer += 1
-                check_interval = 30 if self.mode == GameMode.DYNAMIC else 60  # Check more frequently in dynamic mode
+                check_interval = 60
                 if self.stuck_check_timer >= check_interval:
-                    if self.mode == GameMode.DYNAMIC:
-                        # In dynamic mode, check if completely blocked
-                        if self.check_player_blocked():
-                            self.game_over = True
-                            self.winner = "AI"
-                            self.game_over_reason = "Blocked by obstacles - No path to goal"
-                    elif self.check_player_stuck():
+                    # Don't check for blocking in dynamic mode - update_dynamic_walls ensures at least 2 paths always exist
+                    if self.mode != GameMode.DYNAMIC and self.check_player_stuck():
                         # In other modes, check if stuck
                         self.game_over = True
                         self.winner = "AI"
@@ -4422,6 +4618,11 @@ class MazeRunner:
             # Draw countdown overlay on top of everything (for AI Duel mode)
             if self.mode == GameMode.AI_DUEL:
                 self.draw_countdown()
+            
+            # Draw level announcement and countdown for Level Mode
+            if self.mode == GameMode.LEVEL:
+                self.draw_level_announcement()
+                self.draw_level_countdown()
             
             # Draw loading screen on top of everything if restarting
             self.draw_loading_screen()

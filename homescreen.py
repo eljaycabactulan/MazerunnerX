@@ -59,11 +59,19 @@ class HomeScreen:
         except Exception:
             self.quit_img = None
         try:
-            self.mode_img = pygame.image.load(resource_path("assets/Mode Rect.png")).convert_alpha()
+            mode_img_raw = pygame.image.load(resource_path("assets/Mode Rect.png")).convert_alpha()
+            # Scale down the mode button image to prevent overlapping (reduce height)
+            new_width = int(mode_img_raw.get_width() * 0.85)
+            new_height = int(mode_img_raw.get_height() * 0.65)
+            self.mode_img = pygame.transform.smoothscale(mode_img_raw, (new_width, new_height))
         except Exception:
             self.mode_img = None
         try:
-            self.back_img = pygame.image.load(resource_path("assets/Quit Rect.png")).convert_alpha()
+            back_img_raw = pygame.image.load(resource_path("assets/Quit Rect.png")).convert_alpha()
+            # Scale down the back button image
+            new_width = int(back_img_raw.get_width() * 0.75)
+            new_height = int(back_img_raw.get_height() * 0.65)
+            self.back_img = pygame.transform.smoothscale(back_img_raw, (new_width, new_height))
         except Exception:
             self.back_img = None
 
@@ -103,39 +111,43 @@ class HomeScreen:
                                   base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.DANGER,
                                   toggle=True)
 
-        # Mode menu buttons (increased spacing between buttons)
-        self.explore_button = Button(image=self.mode_img, pos=(cx, 240),
-                                     text_input="EXPLORE", font=get_font(44),
+        # Mode menu buttons (adjusted spacing to fit within window)
+        self.explore_button = Button(image=self.mode_img, pos=(cx, 210),
+                                     text_input="EXPLORE", font=get_font(35),
                                      base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                      toggle=True)
-        self.dynamic_button = Button(image=self.mode_img, pos=(cx, 360),
-                                     text_input="DYNAMIC", font=get_font(44),
+        self.dynamic_button = Button(image=self.mode_img, pos=(cx, 280),
+                                     text_input="DYNAMIC", font=get_font(35),
                                      base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                      toggle=True)
-        self.multi_goal_button = Button(image=self.mode_img, pos=(cx, 480),
-                                        text_input="MULTI GOAL", font=get_font(44),
+        self.multi_goal_button = Button(image=self.mode_img, pos=(cx, 350),
+                                        text_input="MULTI GOAL", font=get_font(35),
                                         base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                         toggle=True)
-        self.ai_duel_button = Button(image=self.mode_img, pos=(cx, 600),
-                                     text_input="VS AI", font=get_font(44),
+        self.level_button = Button(image=self.mode_img, pos=(cx, 420),
+                                   text_input="LEVEL MODE", font=get_font(35),
+                                   base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
+                                   toggle=True)
+        self.ai_duel_button = Button(image=self.mode_img, pos=(cx, 490),
+                                     text_input="VS AI", font=get_font(35),
                                      base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                      toggle=True)
-        self.back_button = Button(image=self.back_img, pos=(cx, 720),
-                                  text_input="BACK", font=get_font(34),
+        self.back_button = Button(image=self.back_img, pos=(cx, 580),
+                                  text_input="BACK", font=get_font(30),
                                   base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.TEXT_GRAY,
                                   toggle=True)
 
-        # AI duel variant buttons
-        self.duel_normal_button = Button(image=self.mode_img, pos=(cx, 360),
-                                         text_input="NORMAL DUEL", font=get_font(40),
+        # AI duel variant buttons (adjusted spacing)
+        self.duel_normal_button = Button(image=self.mode_img, pos=(cx, 380),
+                                         text_input="NORMAL DUEL", font=get_font(35),
                                          base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                          toggle=True)
         self.duel_blind_button = Button(image=self.mode_img, pos=(cx, 480),
-                                        text_input="BLIND DUEL", font=get_font(40),
+                                        text_input="BLIND DUEL", font=get_font(35),
                                         base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.ACCENT,
                                         toggle=True)
-        self.duel_back_button = Button(image=self.back_img, pos=(cx, 620),
-                                       text_input="BACK", font=get_font(34),
+        self.duel_back_button = Button(image=self.back_img, pos=(cx, 590),
+                                       text_input="BACK", font=get_font(30),
                                        base_color=mazerunner_x.TEXT_WHITE, hovering_color=mazerunner_x.TEXT_GRAY,
                                        toggle=True)
 
@@ -788,6 +800,7 @@ class HomeScreen:
             self.explore_button.toggled = (mode == 'explore')
             self.dynamic_button.toggled = (mode == 'dynamic')
             self.multi_goal_button.toggled = (mode == 'multi_goal')
+            self.level_button.toggled = (mode == 'level')
             self.ai_duel_button.toggled = (mode == 'ai_duel')
         except Exception:
             pass
@@ -890,7 +903,7 @@ class HomeScreen:
             screen.blit(menu_text, menu_rect)
 
             for button in [self.explore_button, self.dynamic_button, self.multi_goal_button, 
-                          self.ai_duel_button, self.back_button]:
+                          self.level_button, self.ai_duel_button, self.back_button]:
                 # Draw subtle overlay behind each button (mode menu)
                 try:
                     self._draw_button_overlay(screen, button.rect)
@@ -922,6 +935,9 @@ class HomeScreen:
                     if self.multi_goal_button.checkForInput(menu_mouse_pos):
                         self.set_active_mode('multi_goal')
                         return "multi_goal"
+                    if self.level_button.checkForInput(menu_mouse_pos):
+                        self.set_active_mode('level')
+                        return "level"
                     if self.ai_duel_button.checkForInput(menu_mouse_pos):
                         variant = self.ai_duel_menu(screen)
                         if variant in ("normal", "blind"):
@@ -978,7 +994,7 @@ class HomeScreen:
             blind_text = "BLIND: LIMITED VISION FOR AN INTENSE DUEL."
             
             normal_desc = desc_font.render(normal_text, True, mazerunner_x.TEXT_WHITE)
-            normal_rect = normal_desc.get_rect(center=(screen.get_width() // 2, 245))
+            normal_rect = normal_desc.get_rect(center=(screen.get_width() // 2, 255))
             # Add semi-transparent dark background
             normal_bg_rect = normal_rect.inflate(20, 8)
             normal_bg_surf = pygame.Surface((normal_bg_rect.width, normal_bg_rect.height), pygame.SRCALPHA)
@@ -989,7 +1005,7 @@ class HomeScreen:
             screen.blit(normal_desc, normal_rect)
             
             blind_desc = desc_font.render(blind_text, True, mazerunner_x.TEXT_WHITE)
-            blind_rect = blind_desc.get_rect(center=(screen.get_width() // 2, 285))
+            blind_rect = blind_desc.get_rect(center=(screen.get_width() // 2, 295))
             # Add semi-transparent dark background
             blind_bg_rect = blind_rect.inflate(20, 8)
             blind_bg_surf = pygame.Surface((blind_bg_rect.width, blind_bg_rect.height), pygame.SRCALPHA)
