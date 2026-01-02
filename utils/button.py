@@ -106,7 +106,8 @@ class Button:
                         base_path = sys._MEIPASS
                     except Exception:
                         import os
-                        base_path = os.path.abspath(os.path.dirname(__file__))
+                        # Resolve from project root (one level above utils/)
+                        base_path = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
                     return os.path.join(base_path, relative_path)
             
             sfx_dir = resource_path(os.path.join('assets', 'sfx'))

@@ -49,7 +49,6 @@ def draw_dynamic_panel(game, screen, panel_x, panel_width, badge_y, badge_height
         f"Position: ({game.player_pos[0]}, {game.player_pos[1]})",
         f"Path Length: {len(game.player_path)}",
         f"Total Cost: {game.player_cost:.1f}",
-        f"Checkpoints: {len(game.visited_checkpoints)}/{len(game.checkpoints)}"
     ]
     # Show Algo Speed when toggle path is active
     if game.show_ai_path and game.pathfinding_result:

@@ -5,18 +5,18 @@ import heapq
 import random
 import time
 import math
-import homescreen
-import button
+from utils import homescreen
+from utils import button
 from collections import deque
 from enum import Enum
 from typing import List, Tuple, Set, Optional, Dict
 
 # Import mode-specific modules
-import mode_explore
-import mode_dynamic
-import mode_multi_goal
-import mode_ai_duel
-import mode_level
+from modes import mode_explore
+from modes import mode_dynamic
+from modes import mode_multi_goal
+from modes import mode_ai_duel
+from modes import mode_level
 
 skip_main_menu = False
 
@@ -154,8 +154,7 @@ TERRAIN_COLORS = {
     "GOAL": (236, 72, 153),
     "CHECKPOINT": (168, 85, 247),
     "PATH": (99, 102, 241),
-    "EXPLORED": (59, 130, 246),
-    "FRONTIER": (139, 92, 246),
+    "EXPLORED": (79, 50, 138)
 }
 
 # ============================================================================
@@ -267,8 +266,8 @@ class MazeRunner:
         self.level_grid_size = 25  # Start with Easy (25x25)
         self.level_cell_size = 32  # Will be calculated based on grid size
         
-        # Level-specific token requirements
-        self.level_token_counts = {1: 0, 2: 10, 3: 15}  # Easy: 0, Medium: 10, Hard: 15
+        # Level-specific token requirements (disabled in Level Mode)
+        self.level_token_counts = {1: 0, 2: 0, 3: 0}  # Easy/Medium/Hard: no tokens required
         
         # Level instruction message system
         self.level_instruction_active = False
@@ -286,12 +285,7 @@ class MazeRunner:
         self.level_announcement_start_time = None
         self.level_announcement_duration = 2.0  # 2 seconds to show level name
         self.level_announcement_text = ""
-        
-        # Level countdown (after announcement, before gameplay)
-        self.level_countdown_active = False
-        self.level_countdown_start_time = None
-        self.level_countdown_duration = 4.0  # 3, 2, 1, Go
-        self.level_countdown_phase = None
+
 
         # Initialize fonts
         self._init_fonts()
@@ -382,12 +376,17 @@ class MazeRunner:
         # Hint system: available in all modes except AI Duel
         self.hint_active = False
         self.hint_position = None  # Stores the next suggested move (single cell)
-        # Energy system: only available in explore mode, max 50
+        # Energy system
+        # - Explore/Multi-Goal/Level: optional toggle via E
+        # - Max energy depends on mode (Level uses per-level caps)
         self.energy_system = False
-        if self.mode == GameMode.EXPLORE:
+        if self.mode == GameMode.LEVEL:
+            level_max_energy = {1: 75.0, 2: 100.0, 3: 125.0}
+            self.max_energy = level_max_energy.get(self.current_level, 75.0)
+        elif self.mode == GameMode.EXPLORE:
             self.max_energy = 75.0
         elif self.mode == GameMode.MULTI_GOAL:
-            self.max_energy = 75.0
+            self.max_energy = 125.0
         else:
             self.max_energy = 100.0
         self.player_energy = self.max_energy
@@ -502,6 +501,9 @@ class MazeRunner:
     
     def _init_fonts(self):
         """Initialize font system with fallbacks"""
+        # Global UI font scale factor (increase to make in-game text larger)
+        self.ui_font_scale = 1.25
+
         def load_font_candidate(filename: str, size: int, fallback: Optional[str] = None):
             if filename:
                 candidate = resource_path(os.path.join('assets', 'fonts', filename))
@@ -524,20 +526,23 @@ class MazeRunner:
         self.countdown_font_path = None  # Explicitly force alternate font usage
         self._countdown_font_cache = {}
         try:
-            self.title_font = pygame.font.Font(None, 36)
-            self.heading_font = pygame.font.Font(None, 20)
-            self.body_font = pygame.font.Font(None, 15)
-            self.small_font = pygame.font.Font(None, 14)
-            self.tiny_font = pygame.font.Font(None, 12)
+            scale = self.ui_font_scale
+            self.title_font = pygame.font.Font(None, int(36 * scale))
+            self.heading_font = pygame.font.Font(None, int(20 * scale))
+            self.body_font = pygame.font.Font(None, int(15 * scale))
+            self.small_font = pygame.font.Font(None, int(14 * scale))
+            self.tiny_font = pygame.font.Font(None, int(12 * scale))
         except:
-            self.title_font = pygame.font.Font(None, 36)
-            self.heading_font = pygame.font.Font(None, 20)
-            self.body_font = pygame.font.Font(None, 15)
-            self.small_font = pygame.font.Font(None, 14)
-            self.tiny_font = pygame.font.Font(None, 12)
+            scale = self.ui_font_scale
+            self.title_font = pygame.font.Font(None, int(36 * scale))
+            self.heading_font = pygame.font.Font(None, int(20 * scale))
+            self.body_font = pygame.font.Font(None, int(15 * scale))
+            self.small_font = pygame.font.Font(None, int(14 * scale))
+            self.tiny_font = pygame.font.Font(None, int(12 * scale))
 
-        self.brand_font_large = load_font_candidate("Righteous-Regular.ttf", 48, "righteous")
-        self.brand_font_small = load_font_candidate("Righteous-Regular.ttf", 18, "righteous")
+        scale = self.ui_font_scale
+        self.brand_font_large = load_font_candidate("Righteous-Regular.ttf", int(48 * scale), "righteous")
+        self.brand_font_small = load_font_candidate("Righteous-Regular.ttf", int(18 * scale), "righteous")
     
     def init_maze(self):
         """Initialize maze with intelligent terrain distribution"""
@@ -598,6 +603,9 @@ class MazeRunner:
             elif self.mode == GameMode.LEVEL:
                 # Level mode: tokens based on current level
                 num_checkpoints = self.level_token_counts.get(self.current_level, 0)
+            elif self.mode == GameMode.AI_DUEL and not getattr(self, "blind_duel", False):
+                # AI Duel (Normal): no tokens
+                num_checkpoints = 0
             else:
                 num_checkpoints = 2
             
@@ -2196,8 +2204,8 @@ class MazeRunner:
                 terrain_cost = self.get_terrain_cost((new_col, new_row))
                 self.player_cost += terrain_cost
                 
-                # Energy system (explore and multigoal modes)
-                if self.energy_system and (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL):
+                # Energy system (terrain-cost based: explore, multigoal, and level modes)
+                if self.energy_system and (self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL or self.mode == GameMode.LEVEL):
                     energy_cost = terrain_cost  # Use full path cost
                     if self.player_energy < energy_cost:
                         return  # Can't move without energy
@@ -2239,27 +2247,26 @@ class MazeRunner:
                     
                     # Level Mode progression
                     if self.mode == GameMode.LEVEL:
-                        # Check if all tokens collected for Medium and Hard levels
-                        required_tokens = self.level_token_counts.get(self.current_level, 0)
-                        if required_tokens > 0 and len(self.visited_checkpoints) < required_tokens:
-                            return  # Must collect all tokens first
-                        
                         if self.current_level < 3:
                             # Advance to next level
                             self.current_level += 1
+
+                            # Update max energy for the new level
+                            level_max_energy = {1: 75.0, 2: 100.0, 3: 125.0}
+                            self.max_energy = level_max_energy.get(self.current_level, self.max_energy)
                             
                             # Update grid size for new level
                             if self.current_level == 2:
                                 self.level_grid_size = 30  # Medium
                                 self.level_announcement_text = "LEVEL 2 - MEDIUM"
-                                self.level_instruction_text = "COLLECT ALL 10 TOKENS"
-                                self.level_instruction_subtext = "before reaching the goal!"
-                                self.level_instruction_active = True
+                                self.level_instruction_text = ""
+                                self.level_instruction_subtext = ""
+                                self.level_instruction_active = False
                             elif self.current_level == 3:
                                 self.level_grid_size = 35  # Hard
                                 self.level_announcement_text = "LEVEL 3 - HARD"
-                                self.level_instruction_text = "COLLECT ALL 15 TOKENS"
-                                self.level_instruction_subtext = "Walls shift! Terrain changes! Stay alert!"
+                                self.level_instruction_text = "WALLS SHIFT!"
+                                self.level_instruction_subtext = "Terrain changes! Stay alert!"
                                 self.level_instruction_active = True
                             
                             # Calculate new cell size
@@ -3107,7 +3114,9 @@ class MazeRunner:
             for j in range(grid_cols):
                 x = j * cell_size + GRID_LEFT_PADDING
                 y = i * cell_size + GRID_TOP_PADDING
-                pos = (i, j)
+                # Rendering uses (row, col), but AI/pathfinding structures use (col, row)
+                pos = (i, j)          # (row, col)
+                pos_colrow = (j, i)   # (col, row)
 
                 if visible_cells is not None and pos not in visible_cells:
                     # Hide unseen cells with a deep shadow
@@ -3151,30 +3160,24 @@ class MazeRunner:
                     reward_surf.fill((*WARNING, int(pulse)))
                     self.screen.blit(reward_surf, (x, y))
                 
-                # AI Visualization (explored nodes) - always show when AI path is visible
-                if (self.show_ai_path or self.mode == GameMode.AI_DUEL) and pos in self.explored_nodes:
+                # AI Visualization (explored/processed cells) - only show when AI path visualization is enabled
+                if self.show_ai_path and pos_colrow in self.explored_nodes:
                     overlay = pygame.Surface((cell_size, cell_size), pygame.SRCALPHA)
-                    alpha = 80 if self.show_debug_view else 50  # More visible in debug view
+                    alpha = 150 if self.show_debug_view else 150  # More visible in debug view
+                    # Use the purple overlay for explored/processed cells
                     overlay.fill((*TERRAIN_COLORS["EXPLORED"], alpha))
                     self.screen.blit(overlay, (x, y))
                 
-                # AI Visualization (frontier nodes) - always show when AI path is visible
-                if (self.show_ai_path or self.mode == GameMode.AI_DUEL) and pos in self.frontier_nodes:
-                    overlay = pygame.Surface((cell_size, cell_size), pygame.SRCALPHA)
-                    alpha = 120 if self.show_debug_view else 70  # More visible in debug view
-                    overlay.fill((*TERRAIN_COLORS["FRONTIER"], alpha))
-                    self.screen.blit(overlay, (x, y))
+                # Frontier nodes overlay intentionally hidden; only explored/processed cells are highlighted
                 
                 # Draw heuristic values (debug view)
-                if self.show_debug_view and pos in self.heuristic_values:
-                    h_val = self.heuristic_values[pos]
+                if self.show_debug_view and pos_colrow in self.heuristic_values:
+                    h_val = self.heuristic_values[pos_colrow]
                     text = self.tiny_font.render(f"{h_val:.0f}", True, TEXT_WHITE)
                     self.screen.blit(text, (x + 2, y + 2))
                 
                 # Draw AI path with animation (circles appear one by one)
-                # pos is (row, col), AI path is in (col, row) format
-                # Convert pos to (col, row) to match AI path format
-                pos_colrow = (pos[1], pos[0])  # Convert from (row, col) to (col, row)
+                # AI path is stored in (col, row) format
                 if self.show_ai_path and self.ai_path and pos_colrow in self.ai_path:
                     # Get the index of this position in the path
                     path_idx = self.ai_path.index(pos_colrow)
@@ -3261,17 +3264,19 @@ class MazeRunner:
                          (glow_size//2, glow_size//2), glow_size//2)
         self.screen.blit(glow_surf, (start_x + glow_offset, start_y + glow_offset))
         
-        start_surf = pygame.Surface((CELL_SIZE-4, CELL_SIZE-4), pygame.SRCALPHA)
-        pygame.draw.rect(start_surf, TERRAIN_COLORS["START"], (0, 0, CELL_SIZE-4, CELL_SIZE-4), border_radius=8)
-        pygame.draw.rect(start_surf, (255, 255, 255, 150), (0, 0, CELL_SIZE-4, CELL_SIZE-4), width=2, border_radius=8)
+        inner_size = max(1, cell_size - 4)
+        corner_radius = max(2, inner_size // 4)
+        start_surf = pygame.Surface((inner_size, inner_size), pygame.SRCALPHA)
+        pygame.draw.rect(start_surf, TERRAIN_COLORS["START"], (0, 0, inner_size, inner_size), border_radius=corner_radius)
+        pygame.draw.rect(start_surf, (255, 255, 255, 150), (0, 0, inner_size, inner_size), width=2, border_radius=corner_radius)
         self.screen.blit(start_surf, (start_x+2, start_y+2))
         
         # Goal position - Checkered finish line
-        goal_surf = pygame.Surface((CELL_SIZE-4, CELL_SIZE-4), pygame.SRCALPHA)
+        goal_surf = pygame.Surface((inner_size, inner_size), pygame.SRCALPHA)
         goal_surf.fill((255, 255, 255))  # White background
         
         # Draw checkered pattern (black and white squares)
-        checker_size = (CELL_SIZE - 4) // 4  # 4x4 grid of checkers
+        checker_size = max(1, inner_size // 4)  # 4x4 grid of checkers
         for i in range(4):
             for j in range(4):
                 checker_x = j * checker_size
@@ -3285,7 +3290,7 @@ class MazeRunner:
                                    (checker_x, checker_y, checker_size, checker_size))
         
         # Add border
-        pygame.draw.rect(goal_surf, (0, 0, 0), (0, 0, CELL_SIZE-4, CELL_SIZE-4), width=2)
+        pygame.draw.rect(goal_surf, (0, 0, 0), (0, 0, inner_size, inner_size), width=2)
         self.screen.blit(goal_surf, (goal_x+2, goal_y+2))
         
         # Add subtle glow effect
@@ -3523,7 +3528,8 @@ class MazeRunner:
                         continue
                     nx = cx + dx
                     ny = cy + dy
-                    if 0 <= nx < GRID_COLS and 0 <= ny < GRID_ROWS:
+                    # nx is row, ny is col
+                    if 0 <= nx < GRID_ROWS and 0 <= ny < GRID_COLS:
                         visible.add((nx, ny))
 
         reveal(tuple(self.player_pos))
@@ -3532,7 +3538,7 @@ class MazeRunner:
 
     def _draw_blind_duel_overlay(self, visible_cells: Optional[Set[Tuple[int, int]]]):
         """Mask the grid so only immediate surroundings stay visible."""
-        grid_width = GRID_ROWS * CELL_SIZE
+        grid_width = GRID_COLS * CELL_SIZE
         grid_height = GRID_ROWS * CELL_SIZE
         mask = pygame.Surface((grid_width, grid_height), pygame.SRCALPHA)
         mask.fill((2, 4, 10, 245))
@@ -3564,7 +3570,7 @@ class MazeRunner:
         if self.mode != GameMode.AI_DUEL:
             return
 
-        grid_surface = pygame.Surface((GRID_ROWS * CELL_SIZE, GRID_ROWS * CELL_SIZE), pygame.SRCALPHA)
+        grid_surface = pygame.Surface((GRID_COLS * CELL_SIZE, GRID_ROWS * CELL_SIZE), pygame.SRCALPHA)
         self._draw_single_trail(grid_surface, self.player_trail, (255, 225, 90))
         self._draw_single_trail(grid_surface, self.ai_trail, (100, 180, 255))
         self.screen.blit(grid_surface, (GRID_LEFT_PADDING, GRID_TOP_PADDING))
@@ -3656,6 +3662,8 @@ class MazeRunner:
                                   CARD_BG, 16, 3, ACCENT)
             
             winner_text = f"{self.winner} WINS!"
+            if self.mode in (GameMode.EXPLORE, GameMode.MULTI_GOAL) and self.winner == "AI":
+                winner_text = "PLAYER LOSE!"
             winner_color = SUCCESS if self.winner == "Player" else DANGER
             winner_surf = self.title_font.render(winner_text, True, winner_color)
             self.screen.blit(winner_surf, (card_x + (winner_width - winner_surf.get_width()) // 2, card_y + 50))
@@ -3681,18 +3689,19 @@ class MazeRunner:
 
         body_font = self.body_font
         usable_height = rect.height - 65
-        line_height = 18
+        line_height = max(18, body_font.get_linesize())
         max_items = max(1, usable_height // line_height)
         for idx, line in enumerate(lines[:max_items]):
             if not line:
                 continue
             text = body_font.render(line, True, TEXT_WHITE)
-            self.screen.blit(text, (rect.x + 18, rect.y + 60 + idx * 18))
+            self.screen.blit(text, (rect.x + 18, rect.y + 60 + idx * line_height))
 
     def _draw_energy_bar(self, card_rect: pygame.Rect, lines):
         """Draw energy bar in Player Stats card for explore mode."""
         # Calculate position below the last line of text
-        bar_y = card_rect.y + 60 + len(lines) * 18 + 8
+        line_height = max(18, self.body_font.get_linesize())
+        bar_y = card_rect.y + 60 + len(lines) * line_height + 8
         bar_x = card_rect.x + 18
         bar_width = card_rect.width - 36
         bar_height = 12
@@ -3958,8 +3967,8 @@ class MazeRunner:
             f"Pos: ({self.player_pos[0]}, {self.player_pos[1]})",
             f"Algo Speed: {algo_speed:.2f}ms",
         ]
-        # Only show checkpoints if not in explore mode
-        if self.mode != GameMode.EXPLORE:
+        # Only show checkpoints in modes that actually use them
+        if self.mode not in (GameMode.EXPLORE, GameMode.DYNAMIC):
             stats.append(f"Checkpoints: {len(self.visited_checkpoints)}/{len(self.checkpoints)}")
         
         if self.energy_system:
@@ -4284,6 +4293,8 @@ class MazeRunner:
                                   CARD_BG, 16, 3, ACCENT)
             
             winner_text = f"{self.winner} WINS!"
+            if self.mode in (GameMode.EXPLORE, GameMode.MULTI_GOAL) and self.winner == "AI":
+                winner_text = "PLAYER LOSE!"
             winner_color = SUCCESS if self.winner == "Player" else DANGER
             winner_surf = self.title_font.render(winner_text, True, winner_color)
             self.screen.blit(winner_surf, (card_x + (winner_width - winner_surf.get_width()) // 2, card_y + 50))
@@ -4333,35 +4344,10 @@ class MazeRunner:
         duration = 4.0 if self.level_instruction_active else self.level_announcement_duration
         
         if elapsed >= duration:
-            # Announcement finished, start countdown
+            # Announcement finished; begin gameplay immediately (no countdown in Level Mode)
             self.level_announcement_active = False
             self.level_announcement_start_time = None
             self.level_instruction_active = False  # Reset instruction flag
-            self.level_countdown_active = True
-            self.level_countdown_start_time = None
-    
-    def update_level_countdown(self, current_time: float):
-        """Update level countdown state for Level Mode"""
-        if not self.level_countdown_active:
-            return
-        if self.level_countdown_start_time is None:
-            self.level_countdown_start_time = current_time
-        
-        elapsed = current_time - self.level_countdown_start_time
-        
-        if elapsed >= self.level_countdown_duration:
-            # Countdown finished
-            self.level_countdown_active = False
-            self.level_countdown_phase = None
-            self.level_countdown_start_time = None
-        elif elapsed >= 3.0:
-            self.level_countdown_phase = "Go"
-        elif elapsed >= 2.0:
-            self.level_countdown_phase = 1
-        elif elapsed >= 1.0:
-            self.level_countdown_phase = 2
-        else:
-            self.level_countdown_phase = 3
     
     def draw_level_announcement(self):
         """Draw level announcement overlay for Level Mode"""
@@ -4373,45 +4359,28 @@ class MazeRunner:
         overlay.fill((0, 0, 0, 180))
         self.screen.blit(overlay, (0, 0))
         
+        scale = getattr(self, "ui_font_scale", 1.0)
+
         # Draw level text
-        level_font = pygame.font.Font(None, 80)
+        level_font = pygame.font.Font(None, int(80 * scale))
         level_text = level_font.render(self.level_announcement_text, True, (255, 255, 255))
         text_rect = level_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 - 40))
         self.screen.blit(level_text, text_rect)
         
         # Draw instruction message for Medium and Hard levels
         if self.level_instruction_active and self.level_instruction_text:
-            instruction_font = pygame.font.Font(None, 50)
+            instruction_font = pygame.font.Font(None, int(50 * scale))
             instruction_text = instruction_font.render(self.level_instruction_text, True, (255, 220, 100))
             instr_rect = instruction_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 + 30))
             self.screen.blit(instruction_text, instr_rect)
             
             if self.level_instruction_subtext:
-                subtext_font = pygame.font.Font(None, 36)
+                subtext_font = pygame.font.Font(None, int(36 * scale))
                 subtext = subtext_font.render(self.level_instruction_subtext, True, (200, 200, 200))
                 sub_rect = subtext.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 + 75))
                 self.screen.blit(subtext, sub_rect)
     
-    def draw_level_countdown(self):
-        """Draw countdown overlay for Level Mode"""
-        if not self.level_countdown_active or self.level_countdown_phase is None:
-            return
-        
-        # Semi-transparent overlay
-        overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 150))
-        self.screen.blit(overlay, (0, 0))
-        
-        # Draw countdown number or "Go"
-        if isinstance(self.level_countdown_phase, int):
-            countdown_font = pygame.font.Font(None, 150)
-            countdown_text = countdown_font.render(str(self.level_countdown_phase), True, (255, 255, 100))
-        else:
-            countdown_font = pygame.font.Font(None, 120)
-            countdown_text = countdown_font.render(self.level_countdown_phase, True, (100, 255, 100))
-        
-        text_rect = countdown_text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2))
-        self.screen.blit(countdown_text, text_rect)
+    
     
     def draw_countdown(self):
         """Draw countdown overlay for AI Duel Mode"""
@@ -4433,6 +4402,9 @@ class MazeRunner:
             text = str(self.countdown_phase)
             color = WARNING
             font_size = 120
+
+        scale = getattr(self, "ui_font_scale", 1.0)
+        font_size = max(1, int(font_size * scale))
         
         # Create font with appropriate size
         countdown_font = self._get_countdown_font(font_size)
@@ -4455,13 +4427,13 @@ class MazeRunner:
         
         # Center the text
         text_rect = text_surf.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2))
-        shadow_rect = shadow_surf.get_rect(center=(WINDOW_WIDTH // 2 + 4, WINDOW_HEIGHT // 2 + 4))
+        #shadow_rect = shadow_surf.get_rect(center=(WINDOW_WIDTH // 2 + 4, WINDOW_HEIGHT // 2 + 4))
         
         # Draw shadow first, then text
         shadow_overlay = pygame.Surface((shadow_surf.get_width(), shadow_surf.get_height()), pygame.SRCALPHA)
         shadow_overlay.fill((0, 0, 0, 200))
         shadow_overlay.blit(shadow_surf, (0, 0))
-        self.screen.blit(shadow_overlay, shadow_rect)
+        #self.screen.blit(shadow_overlay, shadow_rect)
         self.screen.blit(text_surf, text_rect)
     
     def draw_pause_overlay(self):
@@ -4566,10 +4538,10 @@ class MazeRunner:
             # Update level announcement and countdown for Level Mode
             if self.mode == GameMode.LEVEL and not self.paused:
                 self.update_level_announcement(current_time)
-                self.update_level_countdown(current_time)
+    
                 
                 # Hard mode (Level 3): Dynamic terrain and wall shifting
-                if self.current_level == 3 and not self.level_announcement_active and not self.level_countdown_active and not self.game_over:
+                if self.current_level == 3 and not self.level_announcement_active and not self.game_over:
                     self.hard_mode_terrain_timer += 1
                     self.hard_mode_wall_timer += 1
                     
@@ -4593,7 +4565,7 @@ class MazeRunner:
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:  # Left mouse button
                         # Prevent movement during level announcement/countdown
-                        level_blocked = self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)
+                        level_blocked = self.mode == GameMode.LEVEL and self.level_announcement_active
                         if not self.paused and not level_blocked:  # Only allow movement when not paused
                             mouse_x, mouse_y = self._normalize_point(event.pos)
                             # If the return-to-menu button was clicked, exit to menu
@@ -4644,16 +4616,16 @@ class MazeRunner:
                     elif event.key == pygame.K_F11:
                         self._toggle_fullscreen()
                     elif event.key == pygame.K_UP:
-                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
+                        if not self.paused and not (self.mode == GameMode.LEVEL and self.level_announcement_active):
                             self.move_player(-1, 0)
                     elif event.key == pygame.K_DOWN:
-                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
+                        if not self.paused and not (self.mode == GameMode.LEVEL and self.level_announcement_active):
                             self.move_player(1, 0)
                     elif event.key == pygame.K_LEFT:
-                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
+                        if not self.paused and not (self.mode == GameMode.LEVEL and self.level_announcement_active):
                             self.move_player(0, -1)
                     elif event.key == pygame.K_RIGHT:
-                        if not self.paused and not (self.mode == GameMode.LEVEL and (self.level_announcement_active or self.level_countdown_active)):
+                        if not self.paused and not (self.mode == GameMode.LEVEL and self.level_announcement_active):
                             self.move_player(0, 1)
                     elif event.key == pygame.K_SPACE:
                         if not self.paused:
@@ -4755,10 +4727,13 @@ class MazeRunner:
                         if self.mode == GameMode.AI_DUEL:
                             self.fog_of_war = not self.fog_of_war
                     elif event.key == pygame.K_e:
-                        # Toggle energy system (explore and multigoal modes)
-                        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL:
+                        # Toggle energy system (explore, multigoal, and level modes)
+                        if self.mode == GameMode.EXPLORE or self.mode == GameMode.MULTI_GOAL or self.mode == GameMode.LEVEL:
                             self.energy_system = not self.energy_system
                             if self.energy_system:
+                                if self.mode == GameMode.LEVEL:
+                                    level_max_energy = {1: 75.0, 2: 100.0, 3: 125.0}
+                                    self.max_energy = level_max_energy.get(self.current_level, self.max_energy)
                                 self.player_energy = self.max_energy
                     elif event.key == pygame.K_c:
                         # Toggle algorithm comparison (only available in AI Duel mode)
@@ -4793,9 +4768,10 @@ class MazeRunner:
                     else:
                         self.hint_position = None
                 
-                # Energy drain (only for non-explore and non-multigoal modes)
-                # In explore and multigoal modes, energy only decreases when player moves (based on terrain cost)
-                if self.energy_system and not self.game_over and self.mode != GameMode.EXPLORE and self.mode != GameMode.MULTI_GOAL:
+                # Energy drain (only for modes that use time-based drain)
+                # In explore, multigoal, and level modes, energy only decreases when player moves (based on terrain cost)
+                if (self.energy_system and not self.game_over and
+                    self.mode != GameMode.EXPLORE and self.mode != GameMode.MULTI_GOAL and self.mode != GameMode.LEVEL):
                     self.player_energy = max(0, self.player_energy - self.energy_drain_rate * dt * 60)
                     if self.player_energy <= 0:
                         self.game_over = True
@@ -4818,11 +4794,13 @@ class MazeRunner:
                         self.wall_change_timer = 0
                         # Note: update_dynamic_walls() ensures paths always exist, so no blocking check needed
                 
-                # AI movement (in duel mode) - faster movement
+                # AI movement (in duel mode)
                 # Only move if countdown is not active
                 if self.mode == GameMode.AI_DUEL and not self.game_over and not self.countdown_active:
+                    # Normal duel: faster AI than blind duel
+                    ai_move_interval = 7 if not getattr(self, "blind_duel", False) else 15
                     ai_move_timer += 1
-                    if ai_move_timer >= 15:  # Faster: every 15 frames instead of 30
+                    if ai_move_timer >= ai_move_interval:
                         self.move_ai()
                         ai_move_timer = 0
                 
@@ -4879,7 +4857,7 @@ class MazeRunner:
             # Draw level announcement and countdown for Level Mode
             if self.mode == GameMode.LEVEL:
                 self.draw_level_announcement()
-                self.draw_level_countdown()
+                
             
             # Draw loading screen on top of everything if restarting
             self.draw_loading_screen()

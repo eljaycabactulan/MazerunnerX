@@ -5,7 +5,7 @@ import math
 import os
 import random
 
-from button import Button
+from utils.button import Button
 import mazerunner_x
 
 
@@ -15,8 +15,8 @@ def resource_path(relative_path: str) -> str:
         # PyInstaller creates a temp folder and stores path in _MEIPASS
         base_path = sys._MEIPASS
     except Exception:
-        # Running as script, use current directory
-        base_path = os.path.abspath(os.path.dirname(__file__))
+        # Running as script: resolve from project root (one level above utils/)
+        base_path = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
     return os.path.join(base_path, relative_path)
 
 

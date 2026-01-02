@@ -30,10 +30,11 @@ def draw_level_panel(game, screen, panel_x, panel_width, badge_y, badge_height):
     # Level mode layout - increase player height to fit more stats
     # Add extra height when toggle path is active for Algo Speed
     base_player_height = max(100, int(content_height * 0.32))
+    player_height = base_player_height
     if game.show_ai_path:
-        player_height = base_player_height + 20  # Extra space for Algo Speed
-    else:
-        player_height = base_player_height
+        player_height += 20  # Extra space for Algo Speed
+    if getattr(game, "energy_system", False):
+        player_height += 25  # Extra space for energy bar
     controls_height = max(90, int(content_height * 0.43))
     terrain_height = content_bottom - (content_top + player_height + controls_height)
     terrain_height = max(65, min(terrain_height, int(content_height * 0.25)))
@@ -64,6 +65,8 @@ def draw_level_panel(game, screen, panel_x, panel_width, badge_y, badge_height):
         f"Path Length: {len(game.player_path)}",
         f"Total Cost: {game.player_cost:.1f}"
     ]
+    if getattr(game, "energy_system", False):
+        player_lines.append(f"Energy: {game.player_energy:.1f}/{game.max_energy:.0f}")
     # Show tokens collected for Medium and Hard levels
     if required_tokens > 0:
         player_lines.insert(3, f"Tokens: {len(game.visited_checkpoints)}/{required_tokens}")
@@ -72,6 +75,10 @@ def draw_level_panel(game, screen, panel_x, panel_width, badge_y, badge_height):
         algo_speed = game.pathfinding_result.computation_time
         player_lines.append(f"Algo Speed: {algo_speed:.2f}ms")
     game._draw_side_card(player_rect, "PLAYER STATS", player_lines, (188, 104, 48))
+
+    # Draw energy bar if energy system is enabled
+    if getattr(game, "energy_system", False):
+        game._draw_energy_bar(player_rect, player_lines)
     
     # Draw Controls Card
     controls_y = content_top + player_height
@@ -83,6 +90,7 @@ def draw_level_panel(game, screen, panel_x, panel_width, badge_y, badge_height):
         "V - Toggle Path",
         "P - Music",
         "A - Change Algorithm",
+        "E - Enable Energy Fuel",
         "R - Restart Level",
         "H - Hint",
         "ESC - Pause",
